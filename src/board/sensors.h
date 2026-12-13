@@ -7,9 +7,11 @@ struct DateTime {
   uint16_t year;
   uint8_t month, day, hour, minute, second, weekday;  // weekday 0 = 周日
 };
-bool rtcBegin();                    // 关 CLKOUT；VL=1（掉过电）时按编译时间预置
+bool rtcBegin();                    // 关 CLKOUT；保留掉电标记直到成功校时
 bool rtcRead(DateTime &t);
-bool rtcWrite(const DateTime &t);   // 会按年月日重算星期
+bool rtcWrite(const DateTime &t);   // 校验日期、写入并回读，允许跨一秒
+int64_t rtcUnix(const DateTime &t);  // 北京时间 → UTC 秒
+bool rtcFromUnix(int64_t utc, DateTime &out);
 bool rtcTimeTrusted();              // false = 掉过电后还没对过时
 uint8_t weekdayOf(int y, int m, int d);
 int daysInMonth(int y, int m);

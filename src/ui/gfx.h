@@ -12,7 +12,6 @@ enum class Font : uint8_t {
   Clock,     // 桌面大时钟（大屏：Barlow 224，只有数字、冒号、减号）
   Num,       // 中号数字（大屏：Barlow 34）
   NumSmall,  // 小号数字（大屏：Barlow 24）
-  Note,      // 桌面"还没对时"（大屏：新晰黑 60，只有这四个字）
 };
 
 namespace gfx {

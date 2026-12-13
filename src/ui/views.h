@@ -22,7 +22,6 @@ View *newTocView();
 
 // 其他
 View *newJumpView();
-View *newTimeSetView();
 View *newInfoView();
 View *newCalView();
 View *newWifiSetupView();
@@ -48,4 +47,5 @@ void ensureLayout(bool showBusy = true);
 void gotoOffset(uint32_t off);
 void turn(int pages);              // 翻页并存进度
 void saveProgress();
+void flushProgress(bool force = true);
 }  // namespace reader

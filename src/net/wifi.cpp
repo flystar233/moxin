@@ -5,6 +5,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_random.h>
+#include <esp_sntp.h>
+#include <esp_timer.h>
+#include "clock_sync.h"
+#include "core/settings.h"
 #include <time.h>
 
 #include <algorithm>
@@ -90,72 +94,150 @@ bool connect(uint32_t timeoutMs, String *why) {
   return false;
 }
 
-// 北京时间；阿里云的 NTP 在国内最稳，再备两个。只写时钟芯片，不碰界面（后台任务里也能调）
-static bool ntpToRtc(String *why, DateTime *out) {
-  configTime(8 * 3600, 0, "ntp.aliyun.com", "cn.pool.ntp.org", "pool.ntp.org");
-  struct tm tm;
-  if (!getLocalTime(&tm, 8000) || tm.tm_year + 1900 < 2024) {
-    if (why) *why = "网络对时没有响应";
-    return false;
-  }
-  DateTime t{(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour,
-             (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, 0};
-  rtcWrite(t);
-  if (out) *out = t;
-  Serial.printf("[网] 对时 %04d-%02d-%02d %02d:%02d:%02d\n", t.year, t.month, t.day, t.hour, t.minute, t.second);
-  return true;
+// 只收本轮 SNTP 的回调。系统时钟可能来自上次启动，年份正常也不能证明本次联网成功。
+using clock_sync::Sample;
+static QueueHandle_t s_packets = nullptr;
+static QueueHandle_t s_results = nullptr;
+static bool s_syncBusy = false;
+static bool s_startFailed = false;
+
+static void receivedTime(timeval *tv) {
+  if (!tv || tv->tv_sec <= 0 || tv->tv_usec < 0 || tv->tv_usec >= 1000000) return;
+  Sample sample{(int64_t)tv->tv_sec * 1000000 + tv->tv_usec, esp_timer_get_time()};
+  xQueueOverwrite(s_packets, &sample);
 }
 
+static Sample fetchTime() {
+  if (!s_packets) s_packets = xQueueCreate(1, sizeof(Sample));
+  if (!s_packets) return {};
+  if (esp_sntp_enabled()) esp_sntp_stop();
+  xQueueReset(s_packets);
+  esp_sntp_set_time_sync_notification_cb(receivedTime);
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "cn.pool.ntp.org", "pool.ntp.org");
+  Sample sample{};
+  xQueueReceive(s_packets, &sample, pdMS_TO_TICKS(12000));
+  esp_sntp_stop();
+  esp_sntp_set_time_sync_notification_cb(nullptr);
+  return sample;
+}
+
+// 一次写入保存最近八次校时。旧版 syncDay 没有回读保证，不沿用。
+static clock_sync::History s_log{};
+static uint32_t s_syncedDay = 0;
 static uint32_t dayOf(const DateTime &t) { return (uint32_t)t.year * 10000 + t.month * 100 + t.day; }
 
-static void markSynced(const DateTime &t) {
+static void loadLog() {
+  static bool loaded = false;
+  if (loaded) return;
   nvs();
-  s_nvs.putUInt("syncDay", dayOf(t));
+  if (!s_nvsOpen) return;
+  loaded = true;
+  if (s_nvs.getBytesLength("syncLog1") != sizeof(s_log)) return;
+  if (s_nvs.getBytes("syncLog1", &s_log, sizeof(s_log)) != sizeof(s_log)) {
+    s_log = {};
+    return;
+  }
+  DateTime last{};
+  if (rtcFromUnix(s_log.entries[0].utc, last)) s_syncedDay = dayOf(last);
 }
 
-bool syncTime(String *why) {
-  DateTime t;
-  if (!ntpToRtc(why, &t)) return false;
-  markSynced(t);
-  app::refreshSensors(true);
+int syncCount() {
+  loadLog();
+  int n = 0;
+  while (n < clock_sync::capacity && s_log.entries[n].utc) ++n;
+  return n;
+}
+
+String syncStamp(int index) {
+  DateTime t{};
+  if (index < 0 || index >= syncCount() || !rtcFromUnix(s_log.entries[index].utc, t)) return "暂无记录";
+  char b[32];
+  snprintf(b, sizeof(b), "%04d-%02d-%02d %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second);
+  return b;
+}
+
+String syncCorrection(int index) {
+  if (index < 0 || index >= syncCount()) return "";
+  int64_t delta = s_log.entries[index].correction;
+  if (delta == clock_sync::unknown) return "原时间无效";
+  if (!delta) return "0 秒";
+  char b[32];
+  snprintf(b, sizeof(b), "%+lld 秒", (long long)delta);
+  return b;
+}
+
+RTC_DATA_ATTR static uint32_t r_failStamp = 0;
+RTC_DATA_ATTR static int64_t r_retryAfter = 0;
+
+static bool applyTime(const Sample &sample, String *why) {
+  loadLog();
+  if (!clock_sync::apply(sample, esp_timer_get_time(), s_log)) {
+    if (why) *why = sample.utcUs ? "授时无效或时钟读写失败" : "网络对时没有响应";
+    return false;
+  }
+  DateTime t{};
+  rtcFromUnix(s_log.entries[0].utc, t);
+  s_syncedDay = dayOf(t);
+  r_failStamp = 0;
+  r_retryAfter = 0;
+  if (s_nvs.putBytes("syncLog1", &s_log, sizeof(s_log)) != sizeof(s_log))
+    Serial.println("[网] 校时记录未能保存到闪存");
+  Serial.printf("[网] RTC 已回读 %s，修正 %s\n", syncStamp().c_str(), syncCorrection().c_str());
   return true;
 }
 
-// =====================================================================
-// 每天自动对时：后台任务里连网、对时、断开，主循环照常跑
-// =====================================================================
-static volatile bool s_syncBusy = false, s_syncDone = false, s_syncOk = false;
-RTC_DATA_ATTR static uint32_t r_failStamp = 0;  // 上次失败的 年月日时：同一小时不再试（深睡醒来也记得）
+static bool syncTime(String *why) {
+  if (!applyTime(fetchTime(), why)) return false;
+  app::refreshSensors(true);
+  app::invalidate(Refresh::Partial);
+  return true;
+}
 
-static void syncTask(void *) {
-  String why;
-  DateTime t;
-  bool ok = connect(12000, &why) && ntpToRtc(&why, &t);
+bool syncNow(String *why) {
+  if (!settings().wifiOn || busy()) {
+    if (why) *why = settings().wifiOn ? "网络正在使用中" : "Wi-Fi 已关闭";
+    return false;
+  }
+  bool ok = connect(15000, why) && syncTime(why);
   off();
-  if (ok) markSynced(t);
-  s_syncOk = ok;
-  s_syncDone = true;
-  s_syncBusy = false;
+  return ok;
+}
+
+// 后台任务只管网络，主循环串行访问 I²C 和校时记录。
+static void syncTask(void *) {
+  Sample sample{};
+  if (connect(12000)) sample = fetchTime();
+  off();
+  xQueueOverwrite(s_results, &sample);
   vTaskDelete(nullptr);
 }
 
 void autoSyncTick(const DateTime &now, bool timeOk, bool allowed) {
-  if (s_syncBusy || !allowed || busy()) return;
-  nvs();
-  uint32_t day = dayOf(now);
-  if (timeOk && s_nvs.getUInt("syncDay", 0) == day) return;  // 今天对过了
-  uint32_t stamp = day * 100 + now.hour;
-  if (r_failStamp == stamp) return;
-  r_failStamp = stamp;  // 先记上；成功了也无妨（今天不会再进来）
-  s_syncBusy = true;
+  if (!allowed || busy()) return;
+  loadLog();
+  if (timeOk) {
+    uint32_t day = dayOf(now);
+    uint32_t stamp = day * 100 + now.hour;
+    if (s_syncedDay == day || r_failStamp == stamp) return;
+    r_failStamp = stamp;
+  } else {
+    // RTC 掉电时仍可发起首次校时。内部时钟仅用于限制重试频率。
+    int64_t current = time(nullptr);
+    if (current < r_retryAfter && r_retryAfter - current <= 3600) return;
+    r_retryAfter = current + 3600;
+  }
+  if (!s_results) s_results = xQueueCreate(1, sizeof(Sample));
   Serial.println("[网] 每天自动对时：后台联网");
-  xTaskCreatePinnedToCore(syncTask, "ntp", 6144, nullptr, 2, nullptr, 0);
+  s_syncBusy = true;
+  s_startFailed = !s_results || xTaskCreatePinnedToCore(syncTask, "ntp", 6144, nullptr, 2, nullptr, 0) != pdPASS;
 }
 
 bool autoSyncResult(bool &ok) {
-  if (!s_syncDone) return false;
-  s_syncDone = false;
-  ok = s_syncOk;
+  if (!s_syncBusy) return false;
+  Sample sample{};
+  if (!s_startFailed && xQueueReceive(s_results, &sample, 0) != pdTRUE) return false;
+  ok = settings().wifiOn && settings().autoTime && applyTime(sample, nullptr);
+  s_syncBusy = false;
   return true;
 }
 
@@ -304,7 +386,8 @@ bool startAp() {
 bool provStart() {
   if (s_state != PROV_OFF) return true;
   if (tts::active()) tts::stop();  // 语音朗读也在用 Wi-Fi，先停掉
-  while (s_syncBusy) delay(50);  // 后台对时正在用 Wi-Fi，等它完
+  if (tts::active()) return false;
+  if (s_syncBusy) return false;  // 后台结果由主循环处理，不能在这里阻塞等待
   setCpuFrequencyMhz(240);
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);

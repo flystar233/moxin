@@ -9,6 +9,7 @@
 #include "config.h"
 #include "core/ota.h"
 #include "net/wifi.h"
+#include "ui/views.h"
 
 // 每收满这么多回一个确认（ACK = 0x06），电脑再发下一块。要小于串口接收缓冲（main.cpp 里 setRxBufferSize）。
 // 11-10 实测 4KB 一块只有 162KB/s，主要是每块一来一回的延迟，改 16KB
@@ -106,8 +107,7 @@ static void doPut(String args) {
   setCpuFrequencyMhz(CPU_MHZ);
   if (ok && crc != want) { ok = false; why = "CRC 不对"; }
   if (ok) {
-    if (SD_MMC.exists(path)) SD_MMC.remove(path);
-    ok = SD_MMC.rename(tmp, path);
+    ok = sdCommitUpload(path, size);
     if (!ok) why = "改名失败";
   }
   if (!ok && SD_MMC.exists(tmp)) SD_MMC.remove(tmp);
@@ -207,7 +207,7 @@ static void doFirmware(String args) {
 }
 
 bool xferCommand(const String &line) {
-  if (line.startsWith("fwup ")) { doFirmware(line.substring(5)); return true; }
+  if (line.startsWith("fwup ")) { reader::flushProgress(); doFirmware(line.substring(5)); return true; }
   if (line.startsWith("fput ")) { doPut(line.substring(5)); return true; }
   if (line == "fls" || line.startsWith("fls ")) { doList(line.length() > 3 ? line.substring(4) : String("/")); return true; }
   if (line.startsWith("frm ")) { doRemove(line.substring(4)); return true; }

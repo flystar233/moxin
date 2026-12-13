@@ -8,13 +8,16 @@
 #include <vector>
 
 bool sdMount();
+// 已挂卡，path.part 校验完成并关闭后再调用。
+bool sdCommitUpload(const String &path, uint32_t expected);
 void sdUnmount();
 bool sdLastMountOk();  // 最近一次挂载是否成功（不重新挂载）
 
 struct SdSession {
   bool ok;
-  SdSession() : ok(sdMount()) {}
-  ~SdSession() { if (ok) sdUnmount(); }
+  explicit SdSession(bool required = true) : ok(!required || sdMount()), mounted(required && ok) {}
+  bool mounted;
+  ~SdSession() { if (mounted) sdUnmount(); }
   SdSession(const SdSession &) = delete;
   SdSession &operator=(const SdSession &) = delete;
 };

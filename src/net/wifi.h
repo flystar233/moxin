@@ -19,7 +19,7 @@ enum ProvState : uint8_t {
   PROV_WAITING,      // 热点开着，等手机连上
   PROV_PHONE,        // 手机连上热点了 / 打开了配网页面
   PROV_CONNECTING,   // 收到账号，正在连家里的 Wi-Fi
-  PROV_OK,           // 连上了，账号已保存，时间已校准
+  PROV_OK,           // 连上了，账号已保存，校时结果见提示
   PROV_FAIL,         // 没连上（密码不对、找不到网络……），可以在网页上重试
 };
 bool startAp();                // 开设备热点 InkReader-xxxx（随机密码），配网和无线传输共用
@@ -33,7 +33,10 @@ String provMessage();          // 当前状态的说明（给屏幕显示）
 
 // ---- 用保存的账号 ----
 bool connect(uint32_t timeoutMs, String *why = nullptr);
-bool syncTime(String *why = nullptr);  // 要先连上；成功会写进时钟芯片
+bool syncNow(String *why = nullptr);
+int syncCount();
+String syncStamp(int index = 0);
+String syncCorrection(int index = 0);
 void off();
 
 // ---- 每天自动对时（后台任务，不卡界面）----

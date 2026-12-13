@@ -16,7 +16,13 @@ void TextWindow::release() {
 void TextWindow::reset(uint32_t total, uint32_t cap) {
   total_ = total;
   release();
-  want_ = cap < total ? cap : total;
+  limit(cap);
+}
+
+void TextWindow::limit(uint32_t bytes) {
+  ceiling_ = std::min(total_, bytes);
+  if (cap_ > ceiling_) release();
+  want_ = std::min(ceiling_, 256u * 1024);
 }
 
 bool TextWindow::allocate() {
@@ -42,6 +48,22 @@ bool TextWindow::ensure(uint32_t from, uint32_t to, TextReader &rd) {
   if (to > total_) to = total_;
   if (from > to) from = to;
   if (covers(from, to)) return true;
+  // 跳远时缩回 256 KiB，顺读到窗口边缘才逐级增大。
+  const uint32_t small = std::min(ceiling_, 256u * 1024);
+  if (span_.len && ((from > span_.end() && from - span_.end() > 4096) || (to < span_.base && span_.base - to > 4096))) {
+    if (cap_ > small) release();
+    want_ = small;
+  } else if (span_.len && cap_ < ceiling_) {
+    uint32_t next = std::min(ceiling_, cap_ * 2);
+    char *larger = (char *)alloc_(next + 1);
+    if (larger) {
+      memcpy(larger, buf_, span_.len);
+      free(buf_);
+      buf_ = larger;
+      span_.p = buf_;
+      cap_ = next;
+    }
+  }
   if (!allocate()) return false;
   const uint32_t W = cap_, len = total_;
   // 新窗口：以要的这段为中心，到了两头就靠边

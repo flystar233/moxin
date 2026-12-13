@@ -3,9 +3,9 @@
 // 用户能在菜单里改的设置（字号、行距、休眠时间……）不在这里，见 core/settings.h，这里只是它们的默认值。
 
 #define FW_NAME    "墨水屏阅读器"
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.5.8"
 
-// 菜单"系统设置 → 检查新版本"去这个地址取版本信息，必须是 HTTPS。文件格式见 net/update.h，用 tools/release.py 生成
+// 菜单"系统设置 → 设备与维护 → 检查新版本"去这个地址取版本信息，必须是 HTTPS。文件格式见 net/update.h，用 tools/release.py 生成
 #define OTA_URL    "https://inkreader-1317504240.cos.ap-guangzhou.myqcloud.com/inkreader/version.json"
 
 // ---------------- 电源 ----------------
@@ -140,7 +140,7 @@
 #define CO2_POLL_MS         60000
 
 // ---------------- 书 ----------------
-#define BOOK_WINDOW_MAX     (4608 * 1024)  // 内存里最多放这么多正文（4.5MB）：整本放得下就整本，放不下只放阅读位置附近一段（书本身多大都行）
+#define BOOK_WINDOW_MAX     (1024 * 1024)  // 正文窗口上限，按需从 256 KiB 增长
 #define BODY_FONT_ARENA     (2816 * 1024)  // 正文字库固定区 2.75MB（霞鹜文楷 28 号 2.32MB）。更大的字库放不下
 #define BOOK_MAX_FILES      200
 #define CHAPTER_MAX         20000
@@ -153,7 +153,7 @@
 //   不需要 Key，但要求设备时间正确：令牌 Sec-MS-GEC 是按当前时间（5 分钟一档）
 //   算出来的 SHA-256，时钟差超过几分钟就会被拒。系统开机会自动联网对时。
 // flash：阿里云百炼的 qwen-audio-3.1-tts-flash，音质比 Edge 好，按字符计费。
-//   要 API Key（系统设置 → Wi-Fi → 无线传输 的网页里填，或串口 tts key sk-...）
+//   要 API Key（系统设置 → 无线传输 的网页里填，或串口 tts key sk-...）
 //   和业务空间 ID（百炼控制台右上角图标里复制，或串口 tts ws <ID>）。
 #define TTS_MODEL_EDGE         "edge"
 #define TTS_EDGE_HOST          "speech.platform.bing.com"

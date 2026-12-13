@@ -39,6 +39,7 @@ struct SysState {
   bool usb;
   bool co2Present;
   Climate clim;
+  uint8_t clockStep;  // 正显示的深睡刷新间隔，0 为正常运行
 };
 
 namespace app {
@@ -48,6 +49,7 @@ struct BootInfo {
   WakeInfo wake;     // 从深睡醒来的原因
   bool hasAcc, hasRtc, hasGauge;
 };
+bool fastDeskWake(WakeInfo wake);
 void begin(const BootInfo &b);
 void loop();
 

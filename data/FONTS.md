@@ -1,4 +1,8 @@
-# 固件里嵌的界面字体
+# 界面字库的来源和构建
+
+以下四份 ui_*.efnt 是生成界面子集的原始字库。构建前，`tools/pio_ui_fonts.py` 调用 `tools/ui_fonts.py`，从 src 下的源码字符串和可打印 ASCII 提取字形。主字库优先，缺字由同字号的 Noto 补齐。两套来源都缺少固定字符时，构建会报告对应码位。全角空格在显示前换成两个半角空格。
+
+生成的头文件位于 `.pio/ui_fonts/<环境名>/ui_fonts_generated.h`。发布固件只包含 20、26 像素两份子集和四份桌面数字字库。未对时提示复用 26 像素标题和 20 像素说明文字。正常编译只需要仓库中的 EFNT，重做原始字库才需要下方 TTF。测试脚本为 `tools/test_ui_fonts.py`。
 
 | 文件 | 字体 | 字号 | 收的字 | 用途 |
 |---|---|---|---|---|
@@ -9,9 +13,8 @@
 | `desk_num54.efnt` | Barlow Condensed Medium | 54 | `0123456789.:%-+` | 桌面读数、跳转进度、设置时间 |
 | `desk_num34.efnt` | 同上 | 34 | 同上 | 桌面读书进度 |
 | `desk_num24.efnt` | 同上 | 24 | 同上 | 桌面电量 |
-| `desk_note.efnt` | 霞鹜新晰黑 | 60 | `还没对时` | 桌面没对时的大字 |
 
-大屏界面先用主字库，再用同字号的固件补字。两者都缺的字仍可由已加载的正文字库补齐。
+动态文字先查界面子集。阅读时优先用已加载的正文字库补字，桌面优先按字读取 SPIFFS 中的文楷 28（兼容旧版 24），两者都缺字时尝试内置文泉驿。界面补字不改变正文排版。
 
 ## 重新生成
 
@@ -22,7 +25,6 @@
 python tools/makefont.py LXGWNeoXiHei.ttf --sizes 20 26 --name ui --gb2312 --out 输出目录
 python tools/makefont.py tools/fonts/BarlowCondensed-SemiBold.ttf --sizes 224 --name clock --mode ss --chars "0123456789:-" --out 输出目录
 python tools/makefont.py tools/fonts/BarlowCondensed-Medium.ttf --sizes 54 34 24 --name num --mode ss --chars "0123456789.:%-+" --out 输出目录
-python tools/makefont.py LXGWNeoXiHei.ttf --sizes 60 --name note --mode ss --chars "还没对时" --out 输出目录
 ```
 
 生成的文件按上表改名放到这里。

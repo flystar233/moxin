@@ -5,6 +5,7 @@
 #include "board/storage.h"
 #include "core/ota.h"
 #include "core/settings.h"
+#include "core/runtime.h"
 #include "driver/gpio.h"
 #include "esp_sleep.h"
 #include "input/events.h"
@@ -34,7 +35,8 @@ static SysState s_sys{};
 static uint32_t s_gaugeAt = 0, s_co2At = 0, s_rtcAt = 0;
 static bool s_co2Pending = false;
 static bool s_co2Now = false;            // 下一轮就测一次 CO2（不等 CO2_POLL_MS）
-static int s_lowBat = 0;
+static bool s_shuttingDown = false, s_deferredCo2 = false;
+static bool s_waitClimate = false;
 
 static bool s_sleepBadge = false, s_sleepForce = false;
 static uint32_t s_lastAct = 0, s_lastRefresh = 0, s_awakeUntil = 0;
@@ -47,12 +49,27 @@ struct Resume {
   uint8_t pose;
   uint8_t partials;
   bool regime;       // 处在"深睡状态"：定时醒来更新完就接着睡，直到有人操作
-  uint8_t co2Wakes;  // 深睡定时醒了几次没测 CO2
+  uint8_t lowBat;
+  bool frameInvalid;
+  uint8_t fastFulls;
+  Climate lastClimate;
+  DateTime sampledAt;
+  uint16_t sampleAge;  // 预计距最近一次有效采样的分钟数
   uint32_t deepWakes;
   SysState drawn;    // 最后一帧画的是哪个状态
 };
-static const uint32_t RESUME_MAGIC = 0x45494E4B;
+static const uint32_t RESUME_MAGIC = 0x45494E4C;
 RTC_DATA_ATTR static Resume r_res;
+
+bool fastDeskWake(WakeInfo wake) {
+  return wake.reason == WAKE_TIMER &&
+         r_res.magic == RESUME_MAGIC && !r_res.root && r_res.regime;
+}
+
+static int clockStep() {
+  const Settings &st = settings();
+  return runtime::interval(st.deskMode, st.nightStart, st.nightEnd, s_sys.now.hour, s_sys.timeOk);
+}
 
 // ---------------------------------------------------------------------
 // 姿态、方向、按键映射
@@ -122,6 +139,7 @@ void replace(View *v) {
 }
 
 static void setRoot(View *v) {
+  if (rootIsReader()) reader::flushProgress();
   for (View *x : s_stack) s_graveyard.push_back(x);
   s_stack.clear();
   s_stack.push_back(v);
@@ -154,11 +172,11 @@ static void render() {
   View *t = top();
   if (!t) return;
   gfx::setRotation(rotation());
-  bool clean = s_dirty == Refresh::Clean;
+  bool clean = s_dirty == Refresh::Clean || r_res.frameInvalid;
   bool full = clean || s_dirty == Refresh::Full || s_partials >= t->fullEvery();
   // 快速全刷（假装高温的短波形）冷天驱动不到位、残影也清得不彻底：
   // 室温低于 FAST_FULL_MIN_C 时不用；每 FAST_FULL_MAX 次快刷换一次标准全刷
-  static int fastFulls = 0;
+  uint8_t &fastFulls = r_res.fastFulls;
   if (full && !clean) {
     bool cold = s_sys.clim.ok && s_sys.clim.temp < FAST_FULL_MIN_C;
     if (cold || ++fastFulls >= FAST_FULL_MAX) clean = true;
@@ -167,8 +185,9 @@ static void render() {
   s_dirty = Refresh::None;
   gfx::clear();
   t->draw();
-  if (clean) gfx::showClean();
-  else gfx::show(full);
+  bool ok = clean ? gfx::showClean() : gfx::show(full);
+  r_res.frameInvalid = !ok;
+  if (!ok) return;
   if (full) s_partials = 0;
   else s_partials++;
   r_res.drawn = s_sys;
@@ -185,8 +204,9 @@ void toast(const String &a, const String &b, uint32_t ms) { push(newMessageView(
 void busy(const char *msg) {
   gfx::setRotation(rotation());
   drawBusyBox(msg);
-  gfx::show(false);
-  s_partials++;
+  bool clean = r_res.frameInvalid;
+  r_res.frameInvalid = !(clean ? gfx::showClean() : gfx::show(false));
+  if (!r_res.frameInvalid) s_partials = clean ? 0 : s_partials + 1;
 }
 
 // ---------------------------------------------------------------------
@@ -206,13 +226,14 @@ void refreshSensors(bool force) {
     s_gaugeAt = now;
     gaugeRead(s_sys.bat);
     // 低电量：用电池、连续两次读数都低才关机（一次可能是翻页时的压降）
-    if (!s_sys.usb && s_sys.bat.ok && s_sys.bat.mv > 2500 && s_sys.bat.mv < BAT_CUTOFF_MV) {
-      if (++s_lowBat >= 2) shutdown("电量低，请充电");
-    } else {
-      s_lowBat = 0;
-    }
+    bool low = !s_sys.usb && s_sys.bat.ok && s_sys.bat.mv > 2500 && s_sys.bat.mv < BAT_CUTOFF_MV;
+    if (!s_shuttingDown && runtime::cutoff(r_res.lowBat, low)) shutdown("电量低，请充电");
   }
-  s_sys.co2Present = co2Present();
+  if (s_deferredCo2 && (s_co2Now || now - s_co2At >= CO2_POLL_MS)) {
+    co2Begin();
+    s_deferredCo2 = false;
+  }
+  if (!s_deferredCo2) s_sys.co2Present = co2Present();
   // CO2 只在桌面模式测（拿在手里会被呼气和体温影响）
   if (s_sys.co2Present && !rootIsReader() && !s_co2Pending && (s_co2Now || now - s_co2At >= CO2_POLL_MS)) {
     s_co2At = now;
@@ -225,7 +246,9 @@ void refreshSensors(bool force) {
     s_co2Pending = false;
     bool changed = !s_sys.clim.ok || c.co2 != s_sys.clim.co2 || (int)(c.temp * 10) != (int)(s_sys.clim.temp * 10) ||
                    (int)c.rh != (int)s_sys.clim.rh;
-    s_sys.clim = c;
+    s_sys.clim = r_res.lastClimate = c;
+    r_res.sampledAt = s_sys.now;
+    r_res.sampleAge = 0;
     Serial.printf("[环境] CO2 %d ppm  %.1f°C  %.0f%%\n", c.co2, c.temp, c.rh);
     if (changed && !rootIsReader()) invalidate(Refresh::Partial);
   } else if (s_co2Pending && now - s_co2At > 3000) {
@@ -266,6 +289,8 @@ static void onPose(uint8_t p) {
 // ---------------------------------------------------------------------
 static void handle(const Event &e) {
   markActivity();
+  if (r_res.regime && s_sys.clockStep > 1) invalidate();
+  s_sys.clockStep = 0;
   r_res.regime = false;
   View *t = top();
   if (!t) return;
@@ -294,12 +319,13 @@ static void handle(const Event &e) {
 // 关机
 // ---------------------------------------------------------------------
 void shutdown(const char *reason) {
+  s_shuttingDown = true;
   if (tts::active()) tts::stop();  // 先停下来，别念着关机
   Serial.printf("[电源] 关机%s%s\n", reason ? "：" : "", reason ? reason : "");
   if (rootIsReader()) reader::saveProgress();
   gfx::setRotation(rotation());
   if (!reason) busy("正在关机…");  // 先马上给个反应，再全刷关机画面
-  refreshSensors(true);
+  s_sys.usb = usbPresent();
   gfx::clear();
   drawShutdownScreen(reason);
   gfx::show(true);
@@ -406,6 +432,16 @@ static void enterDeepSleep(uint32_t wakeSec) {
     s_dirty = Refresh::Partial;
     render();
   }
+  if (!reader && wakeSec) {
+    uint8_t step = clockStep();
+    if (s_sys.clockStep != step && (step > 1 || s_sys.clockStep > 1)) {
+      s_sys.clockStep = step;
+      s_dirty = Refresh::Partial;
+      render();
+    }
+    r_res.sampleAge += (wakeSec + s_sys.now.second) / 60;
+    if (r_res.sampleAge > 1440) r_res.sampleAge = 1440;
+  }
   r_res.magic = RESUME_MAGIC;
   r_res.root = reader ? 1 : 0;
   r_res.pose = s_pose;
@@ -419,7 +455,8 @@ static void enterDeepSleep(uint32_t wakeSec) {
 
 void deepSleepNow(uint32_t wakeSec) {
   if (tts::active()) tts::stop();
-  if (!rootIsReader() && wakeSec == 0) wakeSec = 60 - s_sys.now.second;
+  if (tts::active()) return;
+  if (!rootIsReader() && wakeSec == 0) wakeSec = runtime::wakeSeconds(clockStep(), s_sys.now.minute, s_sys.now.second);
   popToRoot(Refresh::None);
   enterDeepSleep(wakeSec);
 }
@@ -428,6 +465,7 @@ static void maybeSleep() {
   uint32_t now = millis();
   View *t = top();
   if (!t || !onBattery()) return;
+  if (s_sys.bat.ok && !s_sys.bat.mv && now < 2000) return;
   if (net::busy()) return;  // Wi-Fi 在用（配网、传输、后台对时）：睡了就断了
   if (s_dirty != Refresh::None || uxQueueMessagesWaiting(g_events) || !keysAllReleased() || s_co2Pending) return;
 
@@ -439,7 +477,7 @@ static void maybeSleep() {
   bool deep = r_res.regime || (deepMs && now - s_lastAct >= deepMs);
   if (deep && (int32_t)(now - s_awakeUntil) >= 0) {
     if (!t->isRoot()) { popToRoot(Refresh::Full); return; }  // 菜单开着就先关掉，画完下一轮再睡
-    uint32_t wake = rootIsReader() ? 0 : (uint32_t)(60 - s_sys.now.second % 60) + 1;
+    uint32_t wake = rootIsReader() ? 0 : runtime::wakeSeconds(clockStep(), s_sys.now.minute, s_sys.now.second);
     enterDeepSleep(wake);
   }
 
@@ -464,10 +502,15 @@ void begin(const BootInfo &b) {
   s_boot = b;
   settingsLoad();
   libraryBegin();
+  bool resumed = b.wake.reason != WAKE_NONE && r_res.magic == RESUME_MAGIC;
+  if (!resumed) r_res = Resume{};
+  s_deferredCo2 = fastDeskWake(b.wake);
+  if (resumed) {
+    s_sys.clim = r_res.lastClimate;
+    s_sys.co2Present = r_res.drawn.co2Present;
+  }
   applySettings(true);
   refreshSensors(true);
-
-  bool resumed = b.wake.reason != WAKE_NONE && r_res.magic == RESUME_MAGIC;
   xQueueReset(g_events);  // 开机过程中攒下的事件不要了
   uint8_t p = b.hasAcc ? motionPose() : POSE_UNKNOWN;
   if (resumed) {
@@ -483,7 +526,7 @@ void begin(const BootInfo &b) {
     gfx::setRotation(rotation());
     gfx::clear();
     root->draw();
-    gfx::d().assumeShown();
+    if (!r_res.frameInvalid) gfx::d().assumeShown();
     s_sys = real;
     s_sleepBadge = false;
     root->onShow();
@@ -497,12 +540,17 @@ void begin(const BootInfo &b) {
       uint8_t pk = keyFromPin(b.wake.pin);
       if (pk <= PK_LOWER) postEvent(EV_KEY_SHORT, pk);
     }
-    // 定时醒来的桌面：每 5 分钟测一次 CO2；有人操作就马上测
+    if (s_sys.clim.ok)
+      Serial.printf("[环境] 恢复 %02u:%02u 采样 %d ppm\n", r_res.sampledAt.hour, r_res.sampledAt.minute, s_sys.clim.co2);
     s_co2At = millis();
     if (!r_res.regime) s_co2Now = true;
-    else if (++r_res.co2Wakes >= 5) { r_res.co2Wakes = 0; s_co2Now = true; }
+    else if (!r_res.root) {
+      s_sys.clockStep = s_sys.usb ? 1 : clockStep();
+      s_co2Now = !s_sys.clim.ok || runtime::sampleDue(clockStep(), r_res.sampleAge);
+      s_waitClimate = s_co2Now;
+      if (s_sys.usb) r_res.regime = false;
+    }
   } else {
-    r_res = Resume{};
     s_pose = p == POSE_UNKNOWN ? POSE_DESK : p;  // 平放或读不到姿态：先进桌面
     setRoot(poseIsReading(s_pose) ? newReaderView() : newDeskView());
   }
@@ -513,7 +561,8 @@ void begin(const BootInfo &b) {
 // 开机没认到加速度计（总线被卡住等）：运行中每 10 秒再找一次，找到就把姿态和敲击检测接上
 static void retryMotion() {
   static uint32_t last = 0;
-  if (s_boot.hasAcc || millis() - last < 10000) return;
+  if (s_boot.hasAcc || (r_res.regime && !usbPresent())) return;
+  if (millis() - last < 10000 && !(s_boot.wake.reason == WAKE_TIMER && last == 0)) return;
   last = millis();
   if (!motionBegin()) return;
   s_boot.hasAcc = true;
@@ -529,7 +578,7 @@ static void autoTime() {
   const Settings &st = settings();
   bool power = s_sys.usb || (s_sys.bat.ok && s_sys.bat.mv >= 3500);
   View *t = top();
-  bool allowed = st.wifiOn && st.autoTime && net::hasCredentials() && power && t && t->isRoot();
+  bool allowed = s_boot.hasRtc && st.wifiOn && st.autoTime && net::hasCredentials() && power && t && t->isRoot();
   net::autoSyncTick(s_sys.now, s_sys.timeOk, allowed);
   bool ok;
   if (net::autoSyncResult(ok)) {
@@ -542,12 +591,18 @@ static void autoTime() {
 }
 
 void loop() {
+  if (r_res.regime && usbPresent()) {
+    r_res.regime = false;
+    s_sys.clockStep = 0;
+    invalidate();
+  }
   consolePoll();
   retryMotion();
   motionSetReadingUi(rootIsReader());
   autoTime();
   Event e;
   while (xQueueReceive(g_events, &e, 0) == pdTRUE) handle(e);
+  reader::flushProgress(false);
   tts::tick();  // 按句取文、自动翻页、收尾（在渲染之前，翻页这一轮就画出来）
   String ttsMsg;
   switch (tts::pollEvent(ttsMsg)) {
@@ -563,7 +618,8 @@ void loop() {
   }
   if (View *t = top()) t->onTick();
   refreshSensors(false);
-  if (s_dirty != Refresh::None) render();
+  if (!s_co2Pending || !r_res.regime) s_waitClimate = false;
+  if (s_dirty != Refresh::None && !s_waitClimate) render();
   for (View *v : s_graveyard) delete v;
   s_graveyard.clear();
   maybeSleep();

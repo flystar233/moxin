@@ -150,7 +150,7 @@ int paragraph(int cx, int y, const String &s, Font f, int maxW, int maxLines) {
 }
 
 // ---------------------------------------------------------------------
-BoxRect box(const String &title, const String &body, const String &hint) {
+BoxRect box(const String &title, const String &body, const String &hint, int choice) {
   const int W = gfx::W(), H = gfx::H();
   const int inner = W - 2 * margin() - 2 * P(16);
   auto t = wrap(title, Font::Ui, inner, 2, true);
@@ -167,6 +167,11 @@ BoxRect box(const String &title, const String &body, const String &hint) {
   int content = 0;
   if (nt) content += nt * lu + (nt - 1) * gapU;
   if (nb) content += (nt ? gapTB : 0) + nb * ls + (nb - 1) * gapS;
+  const int buttonH = lu + P(10), buttonW = max(P(62), gfx::textW("确认", Font::Ui) + P(12));
+  if (choice >= 0) {
+    content += gapH + buttonH;
+    tw = max(tw, 2 * buttonW + gapH);
+  }
   if (h.length()) content += (nt || nb ? gapH : 0) + ls;
   BoxRect r;
   r.w = constrain(tw + P(48), P(160), W - 2 * margin());
@@ -185,6 +190,17 @@ BoxRect box(const String &title, const String &body, const String &hint) {
   for (int k = 0; k < nb; k++) {
     gfx::textCenter(W / 2, top + gfx::ascent(Font::Small), b[k], Font::Small);
     top += ls + (k + 1 < nb ? gapS : 0);
+  }
+  if (choice >= 0) {
+    top += gapH;
+    for (int i = 0; i < 2; ++i) {
+      int x = W / 2 + (i ? gapH / 2 : -gapH / 2 - buttonW);
+      if (i == choice) gfx::d().fillRect(x, top, buttonW, buttonH, EPD_BLACK);
+      else gfx::d().drawRect(x, top, buttonW, buttonH, EPD_BLACK);
+      gfx::textCenter(x + buttonW / 2, top + (buttonH - lu) / 2 + gfx::ascent(Font::Ui),
+                      i ? "确认" : "取消", Font::Ui, i == choice ? EPD_WHITE : EPD_BLACK);
+    }
+    top += buttonH;
   }
   if (h.length()) {
     if (nt || nb) top += gapH;

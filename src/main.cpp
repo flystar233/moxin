@@ -56,8 +56,9 @@ void setup() {
 
   // 等电源键按满 3 秒的同时把姿态和屏准备好（只读不写，这段时间随时可能断电）
   i2cBegin();
-  bool hasAcc = motionBegin();
-  for (int i = 0; i < 2 && !hasAcc; i++) {  // 认不到就再试两次（之后运行中还会每 10 秒找一次）
+  bool fast = app::fastDeskWake(wake);
+  bool hasAcc = !fast && motionBegin();
+  for (int i = 0; i < 2 && !fast && !hasAcc; i++) {  // 认不到就再试两次（之后运行中还会每 10 秒找一次）
     delay(20);
     hasAcc = motionBegin();
   }
@@ -74,9 +75,9 @@ void setup() {
 
   bool hasRtc = rtcBegin();
   bool hasGauge = gaugeBegin();
-  bool co2 = co2Begin();
+  bool co2 = !fast && co2Begin();
   Serial.printf("\n[开机] %s %s（编译 %s %s）；时钟 %s，电量计 %s，CO2 %s，加速度计 %s\n", FW_NAME, FW_VERSION, __DATE__,
-                __TIME__, hasRtc ? "OK" : "无", hasGauge ? "OK" : "无", co2 ? "OK" : "未安装", hasAcc ? "OK" : "无");
+                __TIME__, hasRtc ? "OK" : "无", hasGauge ? "OK" : "无", fast ? "按需" : co2 ? "OK" : "未安装", hasAcc ? "OK" : "无");
 
   keysBegin(keyBoot || (wake.reason == WAKE_KEY && wake.pin == PIN_PWR_KEY_N));
   app::begin({keyBoot, wake, hasAcc, hasRtc, hasGauge});

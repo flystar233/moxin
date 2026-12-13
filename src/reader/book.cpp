@@ -329,13 +329,9 @@ static bool importBook(const String &path, File &src, const String &base, const 
 // =====================================================================
 // 窗口
 // =====================================================================
-// 整本放得下就整本；放不下就 20%，最少 1MB，最多 BOOK_WINDOW_MAX
-static uint32_t windowSize(uint32_t len) {
-  if (len <= BOOK_WINDOW_MAX) return len;
-  uint32_t w = len / 5;
-  if (w < 1024 * 1024) w = 1024 * 1024;
-  if (w > BOOK_WINDOW_MAX) w = BOOK_WINDOW_MAX;
-  return w;
+// 开书和跳转先读 256 KiB。朗读时给音频和 TLS 留出空间。
+void bookSpeechMode(bool active) {
+  if (s_open && !s_builtin) s_tw.limit(active ? 256u * 1024 : BOOK_WINDOW_MAX);
 }
 
 // 从卡上的缓存正文读：真要读时才挂卡、开文件
@@ -429,14 +425,8 @@ bool bookOpen(const String &path) {
   s_info = s_m.info.c_str();
   s_err = "";
   s_open = true;
-  s_tw.reset(s_m.len, windowSize(s_m.len));
+  s_tw.reset(s_m.len, BOOK_WINDOW_MAX);
   if (!cached) trimCache();
-  // 整本放得下就现在整本读进来（以后翻页都不用碰卡）；放不下的等知道读到哪再取
-  if (s_m.len <= BOOK_WINDOW_MAX && !ensureWindow(0, s_m.len)) {
-    closeBook();
-    openBuiltin();
-    return fail("内存不够");
-  }
   Serial.printf("[书] 打开 %s：%s，%lu 字节，%u 章，%s，%lu ms\n", path.c_str(), s_info.c_str(), (unsigned long)s_m.len,
                 (unsigned)s_m.ch.size(), cached ? "用缓存" : "新导入", (unsigned long)(millis() - t0));
   return true;

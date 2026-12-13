@@ -1,16 +1,15 @@
 #include "list_view.h"
 
 #include "gfx.h"
-#include "widgets.h"
+#include "menu_logic.h"
 
 static int P(int v) { return gfx::px(v); }  // 尺寸按屏幕缩放
-#define M ui::margin()
 
 // 行高：竖屏地方多，行距放宽一点，手指（眼睛）好对准；横屏紧一点，一屏多放几项
 static int rowH() { return gfx::lineH(Font::Ui) + (gfx::H() > gfx::W() ? P(20) : P(14)); }
 
 int ListView::visibleRows() const {
-  int v = (ui::bodyBottom() - ui::bodyTop() - 2) / rowH();
+  int v = ink::available() / rowH();
   return v < 1 ? 1 : v;
 }
 
@@ -22,39 +21,23 @@ void ListView::setCursor(int c) {
 
 void ListView::draw() {
   const int W = gfx::W();
-  const int rh = rowH(), pd = ui::pad();
+  const int rh = rowH();
   const int n = count(), vis = visibleRows();
   const int pages = n ? (n + vis - 1) / vis : 1;
   const int page = cursor_ / vis;
 
-  // 标题栏（右边是附加信息，多页时是页码）+ 底部提示
+  // 目录页码随章节位置更新。
   String right = titleRight();
-  if (pages > 1) right = String(page + 1) + "/" + String(pages);
-  ui::frame(title_, hint(), right);
+  if (pages > 1) right = String(page + 1) + " / " + String(pages);
+  ink::heading(title_,right);
 
-  // 各行：选中条和分隔线左右对齐，文字离边 pad
-  const int asc = gfx::ascent(Font::Ui), desc = gfx::lineH(Font::Ui) - asc;
-  const int top = ui::bodyTop();
-  for (int i = page * vis; i < n && i < (page + 1) * vis; i++) {
+  for (int i=page*vis; i<n && i<(page+1)*vis; ++i) {
     ListRow r;
-    row(i, r);
-    int y = top + (i - page * vis) * rh;
-    bool sel = i == cursor_;
-    uint16_t fg = sel ? EPD_WHITE : EPD_BLACK;
-    if (sel) gfx::d().fillRect(M, y + 1, W - 2 * M, rh - 1, EPD_BLACK);
-    else if (i != page * vis && i - 1 != cursor_) gfx::hline(M, y, W - 2 * M);
-    int tb = y + (rh + asc - desc) / 2;  // 字的上下居中（按 ascent / descent）
-    int vw = r.value.length() ? gfx::textW(r.value, Font::Ui) : 0;
-    if (vw) gfx::text(W - M - pd - vw, tb, r.value, Font::Ui, fg);
-    int x = M + pd;
-    if (r.marked) {
-      gfx::d().fillCircle(x + P(3), y + rh / 2, P(3), fg);
-      x += P(12);
-    }
-    int avail = W - M - pd - (vw ? vw + P(12) : 0) - x;
-    gfx::text(x, tb, gfx::fit(r.label, Font::Ui, avail), Font::Ui, fg);
+    row(i,r);
+    String value = r.marked ? "在读  " + r.value : r.value;
+    ink::row(ink::top()+(i-page*vis)*rh+rh/2,rh,r.label,value,i==cursor_);
   }
-  if (n == 0) gfx::textCenter(W / 2, top + rh, "（空）");
+  if (n == 0) gfx::textCenter(W / 2, ink::top() + rh, "（空）");
 }
 
 void ListView::onKey(Key k, Press p) {
@@ -67,25 +50,92 @@ void ListView::onKey(Key k, Press p) {
   if (n == 0) return;
   int dir = k == Key::Next ? 1 : -1;
   int old = cursor_;
-  if (p == Press::Short) cursor_ = (cursor_ + dir + n) % n;  // 短按：一行一行，到头绕回去
-  else cursor_ = constrain((cursor_ / vis + dir) * vis, 0, n - 1);  // 长按：翻一屏
+  cursor_ = menu::move(cursor_,dir,n,vis,p!=Press::Short);
   if (cursor_ != old) app::invalidate(Refresh::Partial);
 }
 
 // ---------------------------------------------------------------------
-void MenuView::row(int i, ListRow &r) const {
-  r.label = items_[i].label;
-  r.value = items_[i].value ? items_[i].value() : String();
+
+void MenuView::add(const String &label, const String &value, Action action, ink::Icon icon) {
+  items_.push_back({label, value, action, icon});
+}
+
+void MenuView::onShow() {
+  items_.clear();
+  build();
+  cursor_ = max(0, min(cursor_, (int)items_.size() - 1));
+  app::invalidate(Refresh::Partial);
 }
 
 void MenuView::select(int i) {
-  auto act = items_[i].action;  // 拷一份：动作里可能会重建菜单或关掉这个界面
-  if (act) act();
+  auto action = items_[i].action;  // 回调可能重建本页或退出界面
+  if (action) action();
+  if (app::top() == this) onShow();
 }
 
-void MenuView::refresh() {
-  items_.clear();
-  build(items_);
-  setCursor(cursor_);
-  app::invalidate(Refresh::Partial);
+int MenuView::visibleRows() const {
+  return menu::rows(ink::available(),gfx::lineH(Font::Ui),gfx::lineH(Font::Small),gfx::W()>gfx::H());
+}
+
+void MenuView::onKey(Key key, Press press) {
+  if (key == Key::Menu) {
+    if (press == Press::Long) app::pop();
+    else if (press == Press::Short && !items_.empty()) select(cursor_);
+    return;
+  }
+  int next = menu::move(cursor_, key == Key::Next ? 1 : -1, items_.size(), visibleRows(), press != Press::Short);
+  if (next != cursor_) {
+    cursor_ = next;
+    app::invalidate(Refresh::Partial);
+  }
+}
+
+class ChoiceView final : public MenuView {
+ public:
+  ChoiceView(const String &title, const std::vector<String> &labels, int active, std::function<void(int)> save,
+             const std::vector<String> &notes)
+      : MenuView(title), save_(save) {
+    active_ = active;
+    cursor_ = max(0, active);
+    for (size_t i=0;i<labels.size();++i) {
+      String value = i<notes.size() ? notes[i] : String();
+      if ((int)i==active) value = value.length() ? String("当前  ")+value : String("当前");
+      add(labels[i],value);
+    }
+  }
+  const char *name() const override { return "setting-choice"; }
+  void onShow() override { app::invalidate(Refresh::Partial); }
+ protected:
+  void build() override {}
+  void select(int i) override {
+    auto save = save_;
+    bool changed = menu::commit(active_, i, false);
+    app::pop(Refresh::Partial);
+    if (!changed) return;
+    auto parent = app::top();
+    save(i);
+    if (app::top() == parent) parent->onShow();
+  }
+ private:
+  std::function<void(int)> save_;
+};
+
+void MenuView::choose(const String &title, const std::vector<String> &labels, int active,
+                      std::function<void(int)> save, const std::vector<String> &notes) {
+  if (labels.empty()) { app::toast("没有可选项"); return; }
+  app::push(new ChoiceView(title, labels, active, save, notes));
+}
+
+void MenuView::draw() {
+  const int n=items_.size(), vis=visibleRows();
+  const int first=menu::firstRow(cursor_,n,vis);
+  const int count=min(n,vis);
+  const int rh=ink::rowHeight(count);
+  char status[32]={};
+  if (n) snprintf(status,sizeof(status),"%02d / %02d",cursor_+1,n);
+  ink::heading(title_,status);
+  for (int i=0;i<count;++i) {
+    const auto &item=items_[first+i];
+    ink::row(ink::top()+i*rh+rh/2,rh,item.label,item.value,first+i==cursor_,item.icon);
+  }
 }

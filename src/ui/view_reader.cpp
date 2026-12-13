@@ -4,6 +4,7 @@
 #include "core/settings.h"
 #include "gfx.h"
 #include "reader/book.h"
+#include "core/runtime.h"
 #include "reader/library.h"
 #include "text/font.h"
 #include "text/utf8.h"
@@ -41,20 +42,26 @@ static ReadGeom geom() {
 
 namespace reader {
 
+static runtime::Progress pending;
 static bool s_fontApplied = false;
 
 bool applyFont() {
+  flushProgress();
   Settings &s = settings();
   static bool scanned = false;
   if (!scanned) { fontScan(); scanned = true; }
   String path;
   if (s.fontFamily.length()) {
     auto fams = fontFamilies();
-    if (std::find(fams.begin(), fams.end(), s.fontFamily) == fams.end()) s.fontFamily = fams.empty() ? "" : fams.front();
+    if (std::find(fams.begin(), fams.end(), s.fontFamily) == fams.end()) {
+      auto onboard = boardFont();
+      s.fontFamily = onboard ? String(onboard->family) : fams.empty() ? String("") : fams.front();
+    }
   }
   if (s.fontFamily.length()) {
     // 没有这个字号就用最接近的
     auto sizes = fontSizes(s.fontFamily);
+    if (sizes.empty()) return false;
     int best = sizes.front();
     for (int z : sizes)
       if (abs(z - s.fontSize) < abs(best - s.fontSize)) best = z;
@@ -63,6 +70,12 @@ bool applyFont() {
   }
   s_fontApplied = true;
   if (gfx::bodyLoad(path)) return true;
+  auto onboard = boardFont();
+  if (!gfx::bodyIsEfnt() && onboard && path != onboard->path && gfx::bodyLoad(onboard->path)) {
+    s.fontFamily = onboard->family;
+    s.fontSize = onboard->size;
+    return true;
+  }
   // 换不成（多半是 PSRAM 不够：大书 + 大字号）：正文还用原来那个字库，设置也改回去，不要悄悄退回系统点阵
   if (gfx::bodyIsEfnt()) {
     for (auto &f : fontFiles())
@@ -120,6 +133,7 @@ bool ensureOpen() {
 }
 
 bool openBook(const String &path) {
+  flushProgress();
   if (tts::active()) tts::stop();  // 换书就别念旧的了
   bookSetProgress(showProgress);
   if (!s_fontApplied) applyFont();
@@ -129,7 +143,12 @@ bool openBook(const String &path) {
   return true;
 }
 
+void flushProgress(bool force) {
+  if (pending.dirty && (force || pending.due(millis()))) saveProgress();
+}
+
 void saveProgress() {
+  pending.clear();
   if (!bookIsOpen() || !bookPageCount()) return;
   progressSave(bookPath(), bookOffset(), bookPermille());
   // 章节变了才记（桌面上显示"在读 第几章"），NVS 少写
@@ -147,7 +166,7 @@ void gotoOffset(uint32_t off) {
   if (tts::active()) tts::stop();  // 手动跳转就重新来（TOC、跳转进度）
   ensureLayout();
   bookSetPage(bookPageOf(off));
-  saveProgress();
+  pending.mark(millis());
   app::invalidate(Refresh::Partial);
 }
 
@@ -158,7 +177,7 @@ void turn(int d) {
     app::toast(d > 0 ? "已经是最后一页" : "已经是第一页", "", 1000);
     return;
   }
-  saveProgress();
+  pending.mark(millis());
   app::invalidate(Refresh::Partial);
 }
 
@@ -331,6 +350,7 @@ void ReaderView::draw() {
   }
   const int bw = gfx::px(20), bh = gfx::px(10);
   gfx::battery(W - g.mx - bw - 2, fb - bh + 1, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
-  snprintf(buf, sizeof(buf), "%02d:%02d", s.now.hour, s.now.minute);
+  if (s.timeOk) snprintf(buf, sizeof(buf), "%02d:%02d", s.now.hour, s.now.minute);
+  else strcpy(buf, "--:--");
   gfx::textRight(W - g.mx - bw - gfx::px(8), fb, buf, Font::Small);
 }

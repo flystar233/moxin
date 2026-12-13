@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include <esp_heap_caps.h>
+#include <SPIFFS.h>
 
 #include "board/storage.h"
 
@@ -30,42 +30,32 @@ void EFont::useArena(uint8_t *buf, uint32_t cap, uint8_t *adv) {
 bool EFont::load(const String &path) {
   if (path.length() == 0) { unload(); return true; }
   if (path == path_ && buf_) return true;
-  uint32_t t0 = millis(), size = 0;
+  uint32_t t0 = millis();
   String old = buf_ ? path_ : String();
-  SdSession sd;
-  if (!sd.ok) { Serial.println("[字库] 没有 TF 卡"); return false; }
-
-  if (arena_) {
-    File f = SD_MMC.open(path);
-    if (!f) { Serial.printf("[字库] 找不到 %s\n", path.c_str()); return false; }
-    uint32_t fileSize = f.size();
-    f.close();
-    if (fileSize > arenaCap_) {
-      Serial.printf("[字库] %s 太大（%u KB，最多 %u KB）\n", path.c_str(), (unsigned)(fileSize / 1024),
-                    (unsigned)(arenaCap_ / 1024));
-      return false;
-    }
-    unload();
-    if (sdReadInto(path, arena_, arenaCap_, size) && parse(arena_, size)) {
-      path_ = path;
-      Serial.printf("[字库] 载入 %s：%u 字，字号 %u，%.2f MB，%lu ms\n", path.c_str(), (unsigned)count_, size_,
-                    size / 1048576.0, (unsigned long)(millis() - t0));
-      return true;
-    }
-    Serial.printf("[字库] 读不了 %s\n", path.c_str());
-    if (old.length() && sdReadInto(old, arena_, arenaCap_, size) && parse(arena_, size)) path_ = old;
+  const BoardFontSpec *spec = path.startsWith("flash:/") ? boardFont() : nullptr;
+  bool board = spec && path == spec->path;
+  if (!board && path.startsWith("flash:/")) return false;
+  SdSession sd(!board);
+  if (!sd.ok || (board && !mountFontFS())) return false;
+  File f = board ? SPIFFS.open(spec->file) : SD_MMC.open(path);
+  if (!f || !f.size() || f.size() > (arena_ ? arenaCap_ : 6u * 1024 * 1024)) return false;
+  uint32_t size = f.size();
+  uint8_t *buf = arena_ ? arena_ : (uint8_t *)ps_malloc(size);
+  if (!buf) return false;
+  if (arena_) unload();
+  uint32_t got = 0;
+  while (got < size) {
+    size_t want = min<uint32_t>(32768, size - got);
+    if (f.read(buf + got, want) != want) break;
+    got += want;
+  }
+  f.close();
+  if (got != size || !parse(buf, size)) {
+    if (!arena_) free(buf);
+    else if (old.length()) load(old);
     return false;
   }
-
-  // 没有固定区（开机时没分到）：临时申请
-  uint8_t *buf = sdReadAll(path, size, 6 * 1024 * 1024);
-  if (!buf || !parse(buf, size)) {
-    if (buf) free(buf);
-    Serial.printf("[字库] 读不了 %s（PSRAM 最大块 %u KB）\n", path.c_str(),
-                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
-    return false;
-  }
-  own_ = true;
+  own_ = !arena_;
   path_ = path;
   Serial.printf("[字库] 载入 %s：%u 字，字号 %u，%.2f MB，%lu ms\n", path.c_str(), (unsigned)count_, size_,
                 size / 1048576.0, (unsigned long)(millis() - t0));
@@ -74,24 +64,24 @@ bool EFont::load(const String &path) {
 
 bool EFont::loadMem(const uint8_t *data, uint32_t size) {
   unload();
-  if (!parse(data, size)) return false;
+  if (!parse(data, size, false)) return false;
   path_ = "<固件>";
   return true;
 }
 
 // 检查文件头、建前进宽度表（PSRAM 64KB）。成功后 buf 由这个对象引用
-bool EFont::parse(const uint8_t *buf, uint32_t size) {
+bool EFont::parse(const uint8_t *buf, uint32_t size, bool widths) {
   bool ok = size >= 32 && memcmp(buf, "EFNT", 4) == 0 && buf[4] == 1;
   uint32_t n = ok ? rd32(buf + 12) : 0, io = ok ? rd32(buf + 16) : 0, bo = ok ? rd32(buf + 20) : 0;
-  ok = ok && io + 16 * n <= size && bo <= size;
+  ok = ok && io >= 32 && io <= bo && bo <= size && n <= (bo - io) / 16;
   if (!ok) return false;
-  uint8_t *adv = arenaAdv_ ? arenaAdv_ : (uint8_t *)ps_calloc(65536, 1);
-  if (!adv) return false;
-  if (arenaAdv_) memset(adv, 0, 65536);
+  uint8_t *adv = !widths ? nullptr : arenaAdv_ ? arenaAdv_ : (uint8_t *)ps_calloc(65536, 1);
+  if (widths && !adv) return false;
+  if (adv && arenaAdv_) memset(adv, 0, 65536);
   if (buf_ && own_) free((void *)buf_);  // 临时申请模式：换下来的旧字库
   if (adv_ && adv_ != arenaAdv_ && adv_ != adv) free(adv_);
   own_ = false;
-  for (uint32_t k = 0; k < n; k++) {
+  for (uint32_t k = 0; adv && k < n; k++) {
     const uint8_t *e = buf + io + 16 * k;
     uint32_t cp = rd32(e);
     if (cp < 0x10000) adv[cp] = e[12] ? e[12] : 1;
@@ -126,8 +116,9 @@ bool EFont::glyph(uint32_t cp, Glyph &g) const {
   g.xo = (int8_t)e[10];
   g.yo = (int8_t)e[11];
   g.adv = e[12];
+  if (off > len_ - bmpOff_ || ((g.w + 7u) / 8) * g.h > len_ - bmpOff_ - off) return false;
   g.bits = buf_ + bmpOff_ + off;
-  return bmpOff_ + off + ((g.w + 7) / 8) * g.h <= len_;
+  return true;
 }
 
 // ---------------------------------------------------------------------
@@ -135,9 +126,9 @@ static std::vector<FontFile> s_files;
 
 void fontScan() {
   s_files.clear();
+  if (auto board = boardFont()) s_files.push_back({board->path, board->family, board->size});
   SdSession sd;
-  if (!sd.ok) return;
-  for (auto &e : sdList("/fonts")) {
+  if (sd.ok) for (auto &e : sdList("/fonts")) {
     String lower = e.name;
     lower.toLowerCase();
     if (e.dir || !lower.endsWith(".efnt")) continue;
@@ -149,7 +140,7 @@ void fontScan() {
   std::sort(s_files.begin(), s_files.end(), [](const FontFile &a, const FontFile &b) {
     return a.family != b.family ? a.family < b.family : a.size < b.size;
   });
-  Serial.printf("[字库] 卡上有 %u 个\n", (unsigned)s_files.size());
+  Serial.printf("[字库] 共 %u 个\n", (unsigned)s_files.size());
 }
 
 const std::vector<FontFile> &fontFiles() { return s_files; }
@@ -176,7 +167,7 @@ String fontFindPath(const String &family, int size) {
 
 String fontFamilyLabel(const String &family) {
   static const struct { const char *key, *label; } K[] = {
-      {"wenkai", "霞鹜文楷"}, {"wenkaimono", "霞鹜文楷等宽"}, {"xinhei", "霞鹜新晰黑"}, {"noto", "思源黑体"},
+      {"board28", "板载文楷"}, {"board24", "板载文楷"}, {"wenkai", "霞鹜文楷"}, {"wenkaimono", "霞鹜文楷等宽"}, {"xinhei", "霞鹜新晰黑"}, {"noto", "思源黑体"},
       {"sourcehan", "思源黑体"}, {"songti", "宋体"}, {"fangsong", "仿宋"}, {"heiti", "黑体"}, {"kaiti", "楷体"},
   };
   String l = family;

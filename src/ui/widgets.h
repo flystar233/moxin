@@ -29,6 +29,7 @@ int paragraph(int cx, int y, const String &s, Font f, int maxW, int maxLines = 4
 
 // 提示框（叠在当前画面中间，双线框）：title 用大字，body 用小字可以折几行，hint 是最下面一行小字
 struct BoxRect { int x, y, w, h; };
-BoxRect box(const String &title, const String &body = "", const String &hint = "");
+// choice 为 0 或 1 时，额外显示取消和确认按钮，反白当前选择。
+BoxRect box(const String &title, const String &body = "", const String &hint = "", int choice = -1);
 
 }  // namespace ui

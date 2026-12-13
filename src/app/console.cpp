@@ -29,6 +29,7 @@ static void printHelp() {
       "按键  n / p 下一页 / 上一页 | m 菜单 | k <m|u|d>[l] 模拟物理键（u 上键 d 下键，加 l 长按）| pwr 电源键短按\n"
       "界面  shot 截图（PBM，用 tools/shot.py 收）| full 快速全刷 | clean 标准全刷（清残影）| desk / read 切模式 | off 关机\n"
       "阅读  book 列书 | book <序号> 打开 | toc 目录 | goto <百分比> | font 字库 | font <字体> <字号>\n"
+      "板载  fontinstall 从 TF 安装文楷 28 | fontcheck 校验板载字库\n"
       "设置  set 看设置 | reset 恢复默认 | tap on/off | thr 0.6 | pf 20 10 局刷波形 | fullevery 6\n"
       "      autodesk on/off | deepmin 10（0 = 不深睡）\n"
       "姿态  pose | poselog | tapdbg on/off | keys 按键电平\n"
@@ -36,7 +37,8 @@ static void printHelp() {
       "声音  beep [Hz] [ms] [音量%] 单音（默认 1000 500 30）| sweep [音量%] 扫频 100～8000Hz | scale [音量%] 音阶\n"
       "朗读  tts 状态 | tts model edge|flash | tts ws <业务空间ID>（clear 清除）| tts key sk-...（clear）\n"
       "      tts voice <名字>（不带参数列出来）| tts speed 1.25（0.5～2）| tts vol 70 | tts play 从本页念 | tts say 一段文字 | tts stop | tts next / prev\n"
-      "其他  time 2026-11-08 21:30:00 对时 | info 状态 | mem 内存 | cache clear 清阅读缓存（重新导入）\n"
+      "时钟  time 2026-11-08 21:30:00 设置 | timesync 联网对时 | timelog 校时记录\n"
+      "其他  info 状态 | mem 内存 | cache clear 清阅读缓存（重新导入）\n"
       "TF 卡 fls [目录] | frm <路径> | fdf | 传文件用电脑上的 tools/tfcard.py");
 }
 
@@ -55,6 +57,7 @@ static void info() {
                 s.now.month, s.now.day, s.now.hour, s.now.minute, s.now.second, s.timeOk ? "" : "（未对时）");
   Serial.printf("电池 %s%u mV %u%%，USB %s；CO2 传感器 %s\n", s.bat.ok ? "" : "（读不到）", s.bat.mv, s.bat.soc,
                 s.usb ? "插着" : "没插", s.co2Present ? "在" : "未安装");
+  if (s.clim.ok) Serial.printf("环境 %d ppm %.1f C %.0f%%，刷新间隔 %u 分钟\n", s.clim.co2, s.clim.temp, s.clim.rh, max(1, (int)s.clockStep));
   if (bookIsOpen())
     Serial.printf("书《%s》%s，%u 章，第 %d / %d 页（%.1f%%）\n", bookTitle().c_str(), bookInfo().c_str(),
                   (unsigned)bookChapters().size(), bookPage() + 1, bookPageCount(), bookPermille() / 10.0);
@@ -71,6 +74,7 @@ static void printSettings() {
   Serial.printf("字体 %s %d | 行距 %s | 边距 %s | 每 %d 页全刷 | 敲击 %s %.2fg | 局刷 %u/%u\n",
                 s.fontFamily.length() ? s.fontFamily.c_str() : "（系统）", s.fontSize, lineSpacingName(s.lineSpacing),
                 marginName(s.margin), s.fullEvery, s.tapTurn ? "开" : "关", s.tapThr, s.pfBlack, s.pfWhite);
+  Serial.printf("桌面休眠 %s，夜间 %02u:00 ~ %02u:00\n", s.deskMode == 2 ? "夜间" : s.deskMode == 1 ? "节能" : "标准", s.nightStart, s.nightEnd);
   Serial.printf("横放切桌面 %s | 浅睡 %s | 深睡 %d 分钟 | 姿态 %s\n", s.autoDesk ? "开" : "关", s.lightSleep ? "开" : "关",
                 s.deepSleepMin, s.calibrated ? "已校准" : "默认");
 }
@@ -197,7 +201,8 @@ static void handle(String c) {
   } else if (c == "tts prev") {
     Serial.println(tts::prevSentence() ? "上一句" : "没有上一句");
   } else if (c.startsWith("beep")) {
-    if (tts::active()) tts::stop();  // I2S 是同一个外设，测试音前先把朗读停掉
+    if (tts::active()) tts::stop();
+    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
     int hz = 1000, ms = 500, vol = 30;
     sscanf(c.c_str() + 4, "%d %d %d", &hz, &ms, &vol);
     hz = constrain(hz, 50, 8000); ms = constrain(ms, 10, 10000);
@@ -205,12 +210,14 @@ static void handle(String c) {
     Serial.println(audioTone(hz, ms, vol) ? "ok" : "失败");
   } else if (c.startsWith("sweep")) {
     if (tts::active()) tts::stop();
+    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
     int vol = 30;
     sscanf(c.c_str() + 5, "%d", &vol);
     Serial.printf("[声] 扫频 100→8000 Hz 4 秒，音量 %d%%\n", vol);
     Serial.println(audioSweep(100, 8000, 4000, vol) ? "ok" : "失败");
   } else if (c.startsWith("scale")) {
     if (tts::active()) tts::stop();
+    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
     int vol = 30;
     sscanf(c.c_str() + 5, "%d", &vol);
     Serial.printf("[声] 音阶 C5～C6，音量 %d%%\n", vol);
@@ -257,6 +264,32 @@ static void handle(String c) {
   } else if (c.startsWith("goto ")) {
     float p = c.substring(5).toFloat();
     reader::gotoOffset((uint32_t)(bookSize() * constrain(p, 0.0f, 100.0f) / 100));
+  } else if (c == "fontcheck" || c == "fontinstall") {
+    if (tts::active() || net::busy()) { Serial.println("ERR 设备忙"); return; }
+    bool ok = c == "fontinstall" ? installBoardFont() : checkBoardFont();
+    if (ok) Serial.printf("OK 板载文楷 %u v1\n", boardFont()->size);
+    else Serial.println("ERR 板载文楷未就绪");
+    if (ok) {
+      fontScan();
+      if (c == "fontinstall" && st.fontFamily == "board24" && boardFont()->size == 28) {
+        st.fontFamily = boardFont()->family;
+        st.fontSize = boardFont()->size;
+        if (reader::applyFont()) {
+          if (app::rootIsReader()) reader::ensureLayout();
+          settingsSave();
+        }
+      }
+      if (c == "fontinstall") app::invalidate(Refresh::Full);
+      Glyph g;
+      uint32_t t = micros();
+      bool found = boardGlyph(0x51e1, g) && boardGlyph(0x4fee, g) && boardGlyph(0x4ed9, g);
+      uint32_t first = micros() - t;
+      t = micros();
+      bool cached = boardGlyph(0x51e1, g) && boardGlyph(0x4fee, g) && boardGlyph(0x4ed9, g);
+      uint32_t second = micros() - t;
+      Serial.printf("[字库] 板载补字 %s，三字 %lu / %lu us\n", found && cached ? "OK" : "ERR",
+                    (unsigned long)first, (unsigned long)second);
+    }
   } else if (c == "font") {
     fontScan();
     for (auto &f : fontFiles()) Serial.printf("  %s  %s %d\n", f.path.c_str(), fontFamilyLabel(f.family).c_str(), f.size);
@@ -331,11 +364,24 @@ static void handle(String c) {
     float g = c.substring(4).toFloat();
     if (g > 0.05f && g < 4) { st.tapThr = g; settingsSave(); app::applySettings(); }
     Serial.printf("敲击门限 %.2fg\n", motionTapThr());
+  } else if (c == "timesync") {
+    String why;
+    if (!net::syncNow(&why)) Serial.println("对时失败：" + why);
+  } else if (c == "timelog") {
+    Serial.printf("Wi-Fi %s，每天自动对时%s，联网校时记录 %d 条\n", st.wifiOn ? "开" : "关",
+                  st.autoTime ? "开" : "关", net::syncCount());
+    for (int i = 0; i < net::syncCount(); ++i)
+      Serial.printf("  %s  %s\n", net::syncStamp(i).c_str(), net::syncCorrection(i).c_str());
   } else if (c.startsWith("time ")) {
     int y, mo, d, hh, mm, ss = 0;
-    if (sscanf(c.c_str() + 5, "%d-%d-%d %d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) >= 5) {
+    int end = 0;
+    const char *arg = c.c_str() + 5;
+    if (sscanf(arg, "%4d-%2d-%2d %2d:%2d:%2d%n", &y, &mo, &d, &hh, &mm, &ss, &end) == 5)
+      sscanf(arg, "%4d-%2d-%2d %2d:%2d%n", &y, &mo, &d, &hh, &mm, &end);
+    if (end && !arg[end] && y >= 2024 && y <= 2099 && d >= 1 && d <= daysInMonth(y, mo) &&
+        hh >= 0 && hh < 24 && mm >= 0 && mm < 60 && ss >= 0 && ss < 60) {
       DateTime t{(uint16_t)y, (uint8_t)mo, (uint8_t)d, (uint8_t)hh, (uint8_t)mm, (uint8_t)ss, 0};
-      rtcWrite(t);
+      if (!rtcWrite(t)) { Serial.println("时钟写入或回读失败"); return; }
       app::refreshSensors(true);
       app::invalidate(Refresh::Partial);
       Serial.println("已对时");

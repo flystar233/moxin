@@ -7,11 +7,12 @@
 #include <vector>
 
 #include "app/app.h"
+#include "ink.h"
 
 struct ListRow {
   String label;
   String value;     // 靠右显示（"18"、"开"、"37%"）
-  bool marked = false;  // 前面画个圆点（当前的书、当前章）
+  bool marked = false;  // 正在阅读的章节
 };
 
 class ListView : public View {
@@ -25,30 +26,39 @@ class ListView : public View {
   virtual void row(int i, ListRow &r) const = 0;
   virtual void select(int i) = 0;
   virtual String titleRight() const { return ""; }
-  virtual const char *hint() const { return "翻页键选择　菜单键确定　长按菜单返回"; }
   int visibleRows() const;
   void setCursor(int c);
   String title_;
   int cursor_ = 0;
 };
 
-// 固定几项的菜单：每项一个动作；值会变的项在 build() 里重算
+// 设置、快捷菜单和选项列表。进入页面和确认后生成快照，移动光标只重绘。
 struct MenuItem {
-  String label;
-  std::function<String()> value;  // 可以为空
+  String label, value;
   std::function<void()> action;
+  ink::Icon icon;
 };
 
-class MenuView : public ListView {
+class MenuView : public View {
  public:
-  explicit MenuView(const String &title) : ListView(title) {}
-  void onShow() override { refresh(); }
+  explicit MenuView(const String &title) : title_(title) {}
+  void draw() override;
+  void onKey(Key k, Press p) override;
+  void onShow() override;
+  bool acceptsPose() const override { return false; }
 
  protected:
-  virtual void build(std::vector<MenuItem> &items) = 0;
-  int count() const override { return items_.size(); }
-  void row(int i, ListRow &r) const override;
-  void select(int i) override;
-  void refresh();  // 重建菜单项（设置改了以后）
+  using Action = std::function<void()>;
+  virtual void build() = 0;
+  virtual void select(int i);
+  void add(const String &label, const String &value, Action action = nullptr,
+           ink::Icon icon = ink::Icon::None);
+  void choose(const String &title, const std::vector<String> &labels, int active,
+              std::function<void(int)> save,
+              const std::vector<String> &notes = {});
+  int visibleRows() const;
+  String title_;
+  int cursor_ = 0;
+  int active_ = -1;  // 选项列表的已生效项，与光标分开
   std::vector<MenuItem> items_;
 };

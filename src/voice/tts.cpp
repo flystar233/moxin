@@ -11,6 +11,7 @@
 #include "board/audio.h"
 #include "config.h"
 #include "core/settings.h"
+#include "core/runtime.h"
 #include "net/wifi.h"
 #include "reader/book.h"
 #include "sentence.h"
@@ -95,7 +96,7 @@ struct Range {
   uint32_t startByte, endByte;
 };
 
-enum : uint8_t { ST_IDLE, ST_PLAY, ST_PAUSE };
+enum : uint8_t { ST_IDLE, ST_PLAY, ST_PAUSE, ST_STOPPING };
 
 // ---- 共享状态 ----
 SemaphoreHandle_t s_mtx = nullptr;   // 保护队列、ranges、环形缓冲、s_taskErr、s_voice/s_key
@@ -373,21 +374,17 @@ void stopInternal(bool wifiOff) {
   }
   s_stop = true;
   s_paused = false;
-  // 等任务退出：HTTP 读超时 8 秒，最多等 20 秒（正常几十毫秒）
-  bool allDone = true;
-  if (s_done) {
-    for (int i = 0; i < s_tasks; i++)
-      if (xSemaphoreTake(s_done, pdMS_TO_TICKS(20000)) != pdTRUE) {
-        Serial.println("[朗读] 任务没退干净（超时），这次不回收缓冲");
-        allDone = false;
-        break;
-      }
+  // 停止超时后保持停止信号和所有资源；主循环非阻塞地回收剩余任务。
+  TickType_t wait = s_state == ST_STOPPING ? 0 : pdMS_TO_TICKS(1500);
+  s_state = ST_STOPPING;
+  if (!runtime::join(s_tasks, [wait]() { return xSemaphoreTake(s_done, wait) == pdTRUE; })) {
+    if (wait) Serial.println("[朗读] 等待后台任务退出");
+    return;
   }
-  s_tasks = 0;
   s_netTask = s_audioTask = nullptr;
   audioEnd();  // 兜底：正常情况下播放任务退出时已经关了
 
-  if (allDone) {
+  {
     if (s_mtx) {
       xSemaphoreTake(s_mtx, portMAX_DELAY);
       s_queue.clear();
@@ -407,12 +404,8 @@ void stopInternal(bool wifiOff) {
       s_ring = nullptr;
     }
     s_ringCap = 0;
-  } else {
-    // 任务还卡在网络里：缓冲、信号量都不能动。旧代码在这里把 s_mtx 置空，
-    // 卡住的任务下一次 queuePop 就会 xSemaphoreTake(NULL) 断言重启。
-    // 现在网络读写都响应 stop，正常情况下不会走到这儿。
-    Serial.println("[朗读] 任务没退干净，保留缓冲等它自己结束");
   }
+  bookSpeechMode(false);
   s_state = ST_IDLE;
   s_say = false;
   s_stop = false;
@@ -447,9 +440,10 @@ uint32_t currentOffset() {
 
 bool beginSession(uint32_t off, bool say, const String &text) {
   if (s_state != ST_IDLE) stopInternal(true);
+  if (s_state == ST_STOPPING) return false;
   Settings &st = settings();
   if (!st.wifiOn) {
-    s_taskErr = "Wi-Fi 已关闭（系统设置 → Wi-Fi）";
+    s_taskErr = "Wi-Fi 已关闭（系统设置 → Wi-Fi 设置）";
     return false;
   }
   String model = st.ttsModel.length() ? st.ttsModel : String(TTS_MODEL_EDGE);
@@ -463,7 +457,7 @@ bool beginSession(uint32_t off, bool say, const String &text) {
     return false;
   }
   if (!net::hasCredentials()) {
-    s_taskErr = "还没配网（Wi-Fi → 配网）";
+    s_taskErr = "还没配网（Wi-Fi 设置 → 连接网络）";
     return false;
   }
   if (!say && !bookIsOpen()) {
@@ -487,6 +481,7 @@ bool beginSession(uint32_t off, bool say, const String &text) {
   }
   WiFi.setSleep(false);  // 朗读时关掉 Wi-Fi 省电：开着的话音频流会一顿一顿的
 
+  bookSpeechMode(true);
   // 预读缓冲：PSRAM 不够就往下降
   s_ring = nullptr;
   s_ringCap = 0;
@@ -498,6 +493,7 @@ bool beginSession(uint32_t off, bool say, const String &text) {
     }
   }
   if (!s_ring) {
+    bookSpeechMode(false);
     s_taskErr = "内存不够（朗读缓冲）";
     net::off();
     return false;
@@ -512,6 +508,7 @@ bool beginSession(uint32_t off, bool say, const String &text) {
     free(s_ring);
     s_ring = nullptr;
     s_ringCap = 0;
+    bookSpeechMode(false);
     s_taskErr = "内存不够（朗读）";
     net::off();
     return false;
@@ -625,23 +622,25 @@ bool active() { return s_state != ST_IDLE; }
 bool paused() { return s_state == ST_PAUSE; }
 uint32_t offset() { return s_curOff; }
 uint32_t charsUsed() { return s_chars; }
-String lastError() { return s_taskErr; }
+String lastError() { return s_state == ST_STOPPING ? String("正在停止，请稍后重试") : s_taskErr; }
 
 String statusText() {
+  if (s_state == ST_STOPPING) return "正在停止";
   if (s_state == ST_PAUSE) return "朗读暂停";
   if (s_state == ST_PLAY) return "朗读中";
   return "";
 }
 
 bool jumpTo(uint32_t off) {
-  if (s_say) return false;
+  if (s_say || s_state == ST_STOPPING) return false;
   if (s_state == ST_IDLE) return start(off);
   stopInternal(false);  // Wi-Fi 留着
+  if (s_state == ST_STOPPING) return false;
   return beginSession(off, false, String());
 }
 
 bool nextSentence() {
-  if (s_state == ST_IDLE || s_say) return false;
+  if (s_state == ST_IDLE || s_state == ST_STOPPING || s_say) return false;
   uint32_t from = s_curEndOff > s_curOff ? s_curEndOff : s_curOff;
   speech::Sentence s;
   if (!speech::nextSentence(s_book, s_total, from, TTS_MAX_CHARS, TTS_MIN_CHARS, s)) return false;
@@ -649,7 +648,7 @@ bool nextSentence() {
 }
 
 bool prevSentence() {
-  if (s_state == ST_IDLE || s_say) return false;
+  if (s_state == ST_IDLE || s_state == ST_STOPPING || s_say) return false;
   uint32_t back = 0;
   if (!speech::prevSentenceStart(s_book, s_total, s_curOff, TTS_MAX_CHARS, TTS_MIN_CHARS, back)) return false;
   return jumpTo(back);
@@ -719,6 +718,7 @@ Event pollEvent(String &msg) {
 }
 
 void tick() {
+  if (s_state == ST_STOPPING) { stopInternal(true); return; }
   if (s_state == ST_IDLE) return;
   uint32_t now = millis();
 

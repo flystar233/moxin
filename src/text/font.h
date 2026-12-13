@@ -5,12 +5,7 @@
 
 #include <vector>
 
-struct Glyph {
-  uint8_t w, h;         // 点阵宽高
-  int8_t xo, yo;        // xo：左边离笔位；yo：顶边在基线以上多少像素
-  uint8_t adv;          // 前进宽度
-  const uint8_t *bits;  // 每行按字节补齐，高位在左，1 = 黑
-};
+#include "glyph.h"
 
 class EFont {
  public:
@@ -28,13 +23,13 @@ class EFont {
   bool glyph(uint32_t cp, Glyph &g) const;  // 二分查找，没有这个字返回 false
   // 前进宽度，没有这个字返回 0
   int advance(uint32_t cp) const {
-    if (cp < 0x10000) return adv_ ? adv_[cp] : 0;
+    if (cp < 0x10000 && adv_) return adv_[cp];
     Glyph g;
     return glyph(cp, g) ? g.adv : 0;
   }
 
  private:
-  bool parse(const uint8_t *buf, uint32_t size);
+  bool parse(const uint8_t *buf, uint32_t size, bool widths = true);
   const uint8_t *buf_ = nullptr;
   bool own_ = false;
   uint8_t *adv_ = nullptr;
@@ -51,6 +46,18 @@ struct FontFile {
   String family;  // 文件名里 "_" 前面的部分
   int size;       // "_" 后面的数字
 };
+struct BoardFontSpec {
+  const char *file;
+  const char *path;
+  const char *family;
+  const char *source;
+  uint8_t size;
+};
+const BoardFontSpec *boardFont();  // 先找 28 号，也能读取升级前保留的 24 号
+bool mountFontFS(bool install = false);
+bool installBoardFont();
+bool checkBoardFont();
+int boardGlyph(uint32_t cp, Glyph &g);  // 返回原始字号，缺字返回 0。位图在下次查询前有效
 void fontScan();                             // 列出 /fonts/*.efnt
 const std::vector<FontFile> &fontFiles();    // 按字体名、字号排好
 std::vector<String> fontFamilies();

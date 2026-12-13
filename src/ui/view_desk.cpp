@@ -17,9 +17,9 @@ class DeskView : public View {
   bool isRoot() const override { return true; }
   uint32_t idleMs() const override { return IDLE_DESK_MS; }
   int fullEvery() const override { return DESK_FULL_EVERY; }
-  void onShow() override { minute_ = app::sys().now.minute; }
+  void onShow() override { minute_ = app::sys().timeOk ? app::sys().now.minute : -1; }
   void onTick() override {
-    int m = app::sys().now.minute;
+    int m = app::sys().timeOk ? app::sys().now.minute : -1;
     if (m != minute_) {  // 每分钟局刷一次
       minute_ = m;
       app::invalidate(Refresh::Partial);
@@ -96,8 +96,13 @@ void DeskView::draw() {
     else gfx::textCenter(W / 2, base, buf, Font::Clock);
   } else {  // 没对时：不画假的钟，写清楚怎么办
     const int mid = (top + bot) / 2;
-    gfx::text(M, mid + P(5), "还没对时", Font::Note);
-    gfx::text(M + 2, mid + P(35), "菜单 → 系统设置 → Wi-Fi → 现在联网对时", Font::Small);
+    const int center = col ? (M + colX) / 2 : W / 2;
+    gfx::textCenter(center, mid - P(4), "还没对时", Font::Ui);
+    gfx::textCenter(center, mid + P(20), "系统设置 → 日期与时间 → 现在联网对时", Font::Small);
+  }
+
+  if (s.clockStep > 1) {
+    gfx::text(M, bot - P(1), s.clockStep == 30 ? "夜间 · 每 30 分钟更新" : "节能 · 每 5 分钟更新", Font::Small);
   }
 
   if (col) {

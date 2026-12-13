@@ -61,12 +61,12 @@ bool EpdSsd1677::pixelBlack(int16_t x, int16_t y) {
 }
 
 void EpdSsd1677::assumeShown() {
-  if (bw_) memcpy(prev_, bw_, BYTES);
+  if (bw_ && prev_) memcpy(prev_, bw_, BYTES);
 }
 
 // 屏上画面未知：把"旧帧"在这个矩形里设成新帧的反色，局刷时矩形里每个像素都会被驱动；矩形外新旧相同，不动
 void EpdSsd1677::forcePartialRect(int16_t x0, int16_t y0, int16_t w, int16_t h) {
-  if (!bw_) return;
+  if (!bw_ || !prev_) return;
   memcpy(prev_, bw_, BYTES);
   for (int16_t y = y0; y < y0 + h; y++)
     for (int16_t x = x0; x < x0 + w; x++) {
@@ -206,7 +206,7 @@ bool EpdSsd1677::refreshClean() { return full(false); }
 // fast：和 GxEPD2 的 useFastFullUpdate 一样，把温度寄存器写成 0x5A（90°C），屏就选高温用的短波形，
 // 比按真实温度（冷天要 4 秒、反复闪）快一倍多、闪得少；清残影没有标准波形彻底
 bool EpdSsd1677::full(bool fast) {
-  if (!bw_ || !init()) return false;
+  if (!bw_ || !prev_ || !init()) return false;
   writeRam(0x24, bw_);
   writeRam(0x26, bw_);
   cmd(0x21);  // 全刷不看红色 RAM（当作 0）
@@ -221,12 +221,12 @@ bool EpdSsd1677::full(bool fast) {
     ok = update(0xF7, 10000);  // 同上，但先读片内温度
   }
   sleep();
-  memcpy(prev_, bw_, BYTES);
+  if (ok) memcpy(prev_, bw_, BYTES);
   return ok;
 }
 
 bool EpdSsd1677::refreshPartial() {
-  if (!bw_ || !init()) return false;
+  if (!bw_ || !prev_ || !init()) return false;
   writeRam(0x26, prev_);  // 旧帧
   writeRam(0x24, bw_);    // 新帧
   cmd(0x21);              // 正常比较新旧两帧
@@ -234,6 +234,6 @@ bool EpdSsd1677::refreshPartial() {
   data(0x00);
   bool ok = update(0xFC, 5000);  // 模式 2（局刷）
   sleep();
-  memcpy(prev_, bw_, BYTES);
+  if (ok) memcpy(prev_, bw_, BYTES);
   return ok;
 }

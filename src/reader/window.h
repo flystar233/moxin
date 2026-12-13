@@ -14,6 +14,7 @@ class TextWindow {
   void release();                   // 放掉内存（以后 ensure 会重新分配）
   // 内存不够时窗口会缩小（每次减半，最小 256KB）；返回实际大小，0 = 分不到
   uint32_t capacity() const { return cap_; }
+  void limit(uint32_t bytes);
   bool covers(uint32_t from, uint32_t to) const;
   // 保证 [from, to) 在窗口里（to 超过全书就截到全书末尾）
   bool ensure(uint32_t from, uint32_t to, TextReader &rd);
@@ -24,6 +25,7 @@ class TextWindow {
   bool allocate();
   AllocFn alloc_;
   char *buf_ = nullptr;
+  uint32_t ceiling_ = 0;
   uint32_t total_ = 0, want_ = 0, cap_ = 0;
   TextSpan span_;
 };

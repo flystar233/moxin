@@ -86,8 +86,8 @@ class WifiSetupView : public View {
     if (land) {
       // 左右两栏
       int colW = W / 2, y = th + P(8) + gfx::ascent(Font::Small);
-      gfx::textCenter(colW / 2, y, "① 系统相机扫码连热点（微信扫不行）", Font::Small);
-      gfx::textCenter(colW + colW / 2, y, "② 网页没自动弹出就扫这个", Font::Small);
+      gfx::textCenter(colW / 2, y, "① 用手机相机扫码连接热点", Font::Small);
+      gfx::textCenter(colW + colW / 2, y, "② 未弹出配网页时扫码", Font::Small);
       int qy = y + P(6);
       int qmax = min(colW - P(40), H - fh - qy - sl * 3 - P(10));
       int s1 = drawQr(wifiQr, colW / 2, qy, qmax);
@@ -99,12 +99,12 @@ class WifiSetupView : public View {
     } else {
       // 上下排
       int y = th + P(8) + gfx::ascent(Font::Small);
-      gfx::textCenter(W / 2, y, "① 系统相机扫码连热点（微信扫不行）", Font::Small);
+      gfx::textCenter(W / 2, y, "① 用手机相机扫码连接热点", Font::Small);
       int s1 = drawQr(wifiQr, W / 2, y + P(6), min(W - P(120), P(190)));
       y += P(6) + s1 + P(4) + gfx::ascent(Font::Small);
       gfx::textCenter(W / 2, y, gfx::fit(cap1, Font::Small, W - 2 * ui::margin()), Font::Small);
       y += sl + P(6);
-      gfx::textCenter(W / 2, y, "② 网页没自动弹出就扫这个", Font::Small);
+      gfx::textCenter(W / 2, y, "② 未弹出配网页时扫码", Font::Small);
       int s2 = drawQr(urlQr, W / 2, y + P(6), P(120));
       y += P(6) + s2 + P(4) + gfx::ascent(Font::Small);
       gfx::textCenter(W / 2, y, "或浏览器打开 192.168.4.1", Font::Small);
@@ -130,7 +130,7 @@ class WifiSetupView : public View {
     y += P(14) + gfx::ascent(Font::Small);
     y = ui::paragraph(W / 2, y, net::provMessage(), Font::Small, maxW, 3);
     y += P(10);
-    ui::paragraph(W / 2, y, "账号已保存，以后每天自动对时。传书、升级固件在 Wi-Fi 菜单的\"无线传输\"里", Font::Small,
+    ui::paragraph(W / 2, y, "网络已保存。传书请打开「无线传输」，自动对时可在「日期与时间」中设置。", Font::Small,
                   maxW, 3);
   }
 
@@ -167,9 +167,9 @@ class TransferView : public View {
 
   void draw() override {
     const int W = gfx::W(), H = gfx::H(), M = ui::margin();
-    frame("无线传输", "按菜单键结束（Wi-Fi 随之关闭）");
+    frame("无线传输", "按菜单键结束传输并断开连接");
     if (!ok_) {
-      gfx::textCenter(W / 2, H / 2, "开不了：" + why_);
+      ui::paragraph(W / 2, H / 2, "启动失败，" + why_, Font::Small, W - 2 * M, 3);
       return;
     }
     const int th = ui::titleH(), fh = ui::footH();
@@ -180,7 +180,7 @@ class TransferView : public View {
       gfx::textCenter(W / 2, y, "① 系统相机扫码连设备热点", Font::Small);
       qr = "WIFI:T:WPA;S:" + net::provApSsid() + ";P:" + net::provApPass() + ";;";
     } else {
-      gfx::textCenter(W / 2, y, "电脑或手机连 " + net::savedSsid() + "，浏览器打开", Font::Small);
+      gfx::textCenter(W / 2, y, gfx::fit("请连接同一网络 " + net::savedSsid(), Font::Small, W - 2 * M), Font::Small);
       qr = net::transferUrl();
     }
     // 网址（大字）
@@ -200,7 +200,7 @@ class TransferView : public View {
     if (net::transferViaAp()) gfx::textCenter(W / 2, y, "热点 " + net::provApSsid() + "　密码 " + net::provApPass(), Font::Small);
     else gfx::textCenter(W / 2, y, "扫码直接打开（也可以试 inkreader.local）", Font::Small);
     y += sl;
-    gfx::textCenter(W / 2, y, gfx::fit("网页里能传书（TXT、EPUB）、字库、升级固件", Font::Small, W - 2 * M), Font::Small);
+    gfx::textCenter(W / 2, y, gfx::fit("传书、上传字库、升级固件与设置朗读", Font::Small, W - 2 * M), Font::Small);
     // 最近一件事
     int boxY = y + P(10), boxH = H - fh - P(6) - boxY;
     if (boxH > sl) {

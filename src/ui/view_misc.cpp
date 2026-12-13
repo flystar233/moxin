@@ -1,9 +1,11 @@
-// 其他界面：跳转进度、设置时间、关于本机、姿态校准、提示框、确认框、关机画面
+// 其他界面：跳转进度、关于本机、姿态校准、提示框、确认框、关机画面
 #include <esp_heap_caps.h>
 
 #include "board/storage.h"
 #include "core/settings.h"
 #include "gfx.h"
+#include "list_view.h"
+#include "menu_logic.h"
 #include "input/events.h"
 #include "input/motion.h"
 #include "reader/book.h"
@@ -36,6 +38,7 @@ class MessageView : public View {
   MessageView(const String &a, const String &b, uint32_t ms) : a_(a), b_(b), ms_(ms) {}
   const char *name() const override { return "message"; }
   bool overlay() const override { return true; }
+  bool acceptsPose() const override { return false; }
   void draw() override {
     app::drawBelow(this);
     box(a_, b_, "");
@@ -59,17 +62,28 @@ class ConfirmView : public View {
   ConfirmView(const String &t, const String &l, std::function<void()> yes) : t_(t), l_(l), yes_(yes) {}
   const char *name() const override { return "confirm"; }
   bool overlay() const override { return true; }
+  bool acceptsPose() const override { return false; }
   void draw() override {
     app::drawBelow(this);
-    box(t_, l_, "菜单键确定　长按菜单取消");
+    ui::box(t_, l_, "翻页选择　菜单确定　长按菜单取消", selected_ ? 1 : 0);
   }
   void onKey(Key k, Press p) override {
+    if (k != Key::Menu) {
+      if (p == Press::Short) {
+        selected_ = !selected_;
+        app::invalidate(Refresh::Partial);
+      }
+      return;
+    }
+    if (p != Press::Short && p != Press::Long) return;
     auto yes = yes_;
+    bool execute = menu::confirm(selected_, p == Press::Long);
     app::pop(Refresh::Partial);
-    if (k == Key::Menu && p == Press::Short && yes) yes();
+    if (execute && yes) yes();
   }
 
  private:
+  bool selected_ = false;
   String t_, l_;
   std::function<void()> yes_;
 };
@@ -124,79 +138,11 @@ class JumpView : public View {
 View *newJumpView() { return new JumpView(); }
 
 // =====================================================================
-// 设置时间：年 月 日 时 分，一项一项改
-// =====================================================================
-class TimeSetView : public View {
- public:
-  TimeSetView() {
-    const DateTime &n = app::sys().now;
-    v_[0] = n.year < 2025 ? 2026 : n.year;
-    v_[1] = n.month;
-    v_[2] = n.day;
-    v_[3] = n.hour;
-    v_[4] = n.minute;
-  }
-  const char *name() const override { return "time-set"; }
-  void draw() override {
-    const int W = gfx::W(), H = gfx::H();
-    frame("设置时间", "翻页键调整　菜单键下一项　长按菜单取消");
-    static const char *names[] = {"年", "月", "日", "时", "分"};
-    char buf[16];
-    // 两行：日期、时间；正在改的那一项反白
-    int cw = P(64), gap = P(14);
-    int rowY[2] = {H / 2 - P(28), H / 2 + P(30)};
-    for (int i = 0; i < 5; i++) {
-      int r = i < 3 ? 0 : 1;
-      int cols = r == 0 ? 3 : 2;
-      int c = r == 0 ? i : i - 3;
-      int w = (i == 0 ? cw + P(24) : cw);
-      int total = r == 0 ? (cw + P(24)) + 2 * cw + 2 * gap : 2 * cw + gap;
-      int x0 = (W - total) / 2;
-      int x = x0 + (c == 0 ? 0 : (r == 0 ? cw + P(24) + gap + (c - 1) * (cw + gap) : cw + gap));
-      (void)cols;
-      int y = rowY[r];
-      bool sel = i == field_;
-      if (sel) gfx::d().fillRect(x, y - P(30), w, P(38), EPD_BLACK);
-      else gfx::d().drawRect(x, y - P(30), w, P(38), EPD_BLACK);
-      snprintf(buf, sizeof(buf), i == 0 ? "%d" : "%02d", v_[i]);
-      gfx::textCenter(x + w / 2, y, buf, Font::Value, sel ? EPD_WHITE : EPD_BLACK);
-      gfx::textCenter(x + w / 2, y + P(22), names[i], Font::Small);
-    }
-  }
-  void onKey(Key k, Press p) override {
-    if (k == Key::Menu) {
-      if (p == Press::Long) { app::pop(); return; }
-      if (p != Press::Short) return;
-      if (++field_ < 5) { app::invalidate(Refresh::Partial); return; }
-      DateTime t{(uint16_t)v_[0], (uint8_t)v_[1], (uint8_t)v_[2], (uint8_t)v_[3], (uint8_t)v_[4], 0, 0};
-      rtcWrite(t);
-      app::refreshSensors(true);
-      app::pop();
-      app::toast("时间已设好");
-      return;
-    }
-    int d = k == Key::Next ? 1 : -1;
-    if (p != Press::Short) d *= (field_ == 4 ? 10 : field_ == 0 ? 1 : 5);
-    static const int LO[] = {2024, 1, 1, 0, 0};
-    int hi[] = {2099, 12, daysInMonth(v_[0], v_[1]), 23, 59};
-    int span = hi[field_] - LO[field_] + 1;
-    v_[field_] = LO[field_] + ((v_[field_] - LO[field_] + d) % span + span) % span;
-    v_[2] = min(v_[2], daysInMonth(v_[0], v_[1]));
-    app::invalidate(Refresh::Partial);
-  }
-
- private:
-  int v_[5];
-  int field_ = 0;
-};
-View *newTimeSetView() { return new TimeSetView(); }
-
-// =====================================================================
 // 关于本机
 // =====================================================================
-class InfoView : public View {
+class InfoView : public MenuView {
  public:
-  InfoView() {
+  InfoView() : MenuView("关于本机") {
     SdSession sd;
     if (sd.ok) {
       char b[48];
@@ -208,17 +154,13 @@ class InfoView : public View {
     }
   }
   const char *name() const override { return "info"; }
-  void draw() override {
+ protected:
+  void build() override {
     const SysState &s = app::sys();
     const app::SleepStat &st = app::sleepStat();
     char b[96];
-    frame("关于本机", "按任意键返回");
-    int y = ui::bodyTop() + P(8) + gfx::ascent(Font::Small);
-    const int kx = M + ui::pad(), vx = kx + gfx::textW("TF 卡", Font::Small) + P(14);
-    auto line = [&](const char *k, const String &v) {
-      gfx::text(kx, y, k, Font::Small);
-      gfx::text(vx, y, gfx::fit(v, Font::Small, gfx::W() - M - ui::pad() - vx), Font::Small);
-      y += gfx::lineH(Font::Small) + P(6);
+    auto line = [this](const String &k, const String &v) {
+      add(k, v, [k, v] { app::toast(k, v, 4000); });
     };
     line("固件", String(FW_NAME " " FW_VERSION "（" __DATE__ "）"));
     line("屏幕", gfx::d().name());
@@ -226,10 +168,13 @@ class InfoView : public View {
     line("电池", s.bat.ok ? String(b) : String("读不到电量计"));
     snprintf(b, sizeof(b), "%04d-%02d-%02d %02d:%02d%s", s.now.year, s.now.month, s.now.day, s.now.hour, s.now.minute,
              s.timeOk ? "" : "（未对时）");
-    line("时间", b);
+    line("时间", s.timeOk ? b : "未对时");
     line("TF 卡", card_);
-    line("字库", gfx::bodyIsEfnt() ? fontFamilyLabel(settings().fontFamily) + " " + String(gfx::bodySize()) + " 像素"
-                                   : String("系统点阵 16"));
+    auto &cfg = settings();
+    line("正文字体", cfg.fontFamily.length() ? fontFamilyLabel(cfg.fontFamily) + " " + String(cfg.fontSize) + " 像素"
+                                          : String("系统点阵 16"));
+    auto onboard = boardFont();
+    line("板载字库", onboard ? String("霞鹜文楷 ") + onboard->size : String("未安装"));
     if (bookIsOpen()) line("书", bookTitle() + "（" + bookInfo() + "，" + String(bookChapters().size()) + " 章）");
     snprintf(b, sizeof(b), "PSRAM 空 %.1f MB，内部 %u KB", heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0,
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
@@ -239,9 +184,6 @@ class InfoView : public View {
              (unsigned long)(up / 60 % 60), up ? st.msAsleep / 10.0 / up : 0.0, (unsigned long)st.deepWakes);
     line("运行", b);
     line("姿态", String(poseName(app::pose())) + (settings().calibrated ? "，已校准" : "，默认轴向"));
-  }
-  void onKey(Key, Press p) override {
-    if (p == Press::Short || p == Press::Long) app::pop();
   }
 
  private:
@@ -259,9 +201,9 @@ class CalView : public View {
   uint32_t idleMs() const override { return 60000; }
   void draw() override {
     const int W = gfx::W(), H = gfx::H();
-    frame(step_ == 1 ? "姿态校准 1/2" : "姿态校准 2/2", "拿稳后按菜单键　长按菜单取消");
+    ui::frame("姿态校准", step_ == 1 ? "拿稳后按菜单继续　长按菜单取消" : "拿稳后按菜单保存　长按菜单取消", step_ == 1 ? "1 / 2" : "2 / 2");
     int y = ui::paragraph(W / 2, H / 2 - P(12),
-                          step_ == 1 ? "竖着拿：按键在右手边，Type-C 朝下" : "横过来立着：按键那条边朝上", Font::Ui,
+                          step_ == 1 ? "竖直握持，按键在右，Type-C 接口朝下" : "横向立起，按键朝上", Font::Ui,
                           W - 2 * M - 2 * ui::pad(), 3);
     if (msg_.length()) ui::paragraph(W / 2, y + P(10), msg_, Font::Small, W - 2 * M - 2 * ui::pad(), 2);
   }

@@ -32,6 +32,9 @@ static void defaults(Settings &s) {
   s.autoTime = true;
   s.lightSleep = true;
   s.deepSleepMin = DEEP_SLEEP_MIN_DEFAULT;
+  s.deskMode = 0;
+  s.nightStart = 23;
+  s.nightEnd = 7;
   s.calibrated = false;
   s.axTop = AX_TOP;
   s.sgTop = AX_TOP_SIGN;
@@ -77,6 +80,9 @@ void settingsLoad() {
   s.autoTime = s_nvs.getBool("autoTime", s.autoTime);
   s.lightSleep = s_nvs.getBool("sleep", s.lightSleep);
   s.deepSleepMin = s_nvs.getUChar("deepMin", s.deepSleepMin);
+  s.deskMode = s_nvs.getUChar("deskMode", 0) % 3;
+  s.nightStart = s_nvs.getUChar("nightFrom", 23) % 24;
+  s.nightEnd = s_nvs.getUChar("nightTo", 7) % 24;
   s.calibrated = s_nvs.isKey("axT");
   if (s.calibrated) {
     s.axTop = s_nvs.getInt("axT", s.axTop);
@@ -110,6 +116,9 @@ void settingsSave() {
   s_nvs.putBool("autoTime", s.autoTime);
   s_nvs.putBool("sleep", s.lightSleep);
   s_nvs.putUChar("deepMin", s.deepSleepMin);
+  s_nvs.putUChar("deskMode", s.deskMode);
+  s_nvs.putUChar("nightFrom", s.nightStart);
+  s_nvs.putUChar("nightTo", s.nightEnd);
   if (s.calibrated) {
     s_nvs.putInt("axT", s.axTop);
     s_nvs.putInt("sgT", s.sgTop);

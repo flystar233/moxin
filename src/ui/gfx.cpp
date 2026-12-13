@@ -3,8 +3,10 @@
 #include <U8g2_for_Adafruit_GFX.h>
 
 #include "config.h"
+#include "app/app.h"
 #include "reader/guoqinlun.h"  // EXTRA_GLYPHS：文泉驿里没有的几个字
 #include "text/font.h"
+#include "ui_fonts_generated.h"
 #include "text/utf8.h"
 
 namespace gfx {
@@ -12,26 +14,17 @@ namespace gfx {
 static U8G2_FOR_ADAFRUIT_GFX u8g2;
 static EFont s_body;
 static uint8_t *s_wqyW = nullptr;  // 文泉驿 16 每个字的宽度，0xFF = 还没量
-// 大屏（800×480）的界面字体：霞鹜新晰黑 GB2312 子集 26 / 20 号，嵌在固件里（platformio.ini 的 embed_files，见 data/FONTS.md）。
-// 黑体笔画均匀，小字号比楷体清楚；正文仍用卡上的楷体等字库。
+// 界面固定文字由 tools/ui_fonts.py 从完整字库生成。
 // 小屏还是用 U8g2 的文泉驿 16 / 12
-static EFont s_ui, s_small, s_clock, s_num54, s_num34, s_num24, s_note;
-static EFont s_uiHan, s_smallHan;  // 固件补字，不依赖 TF 卡或当前正文字体
+static EFont s_ui, s_small, s_clock, s_num54, s_num34, s_num24;
 static bool s_bigUi = false;
 
 }  // namespace gfx
-extern const uint8_t uiSmall_start[] asm("_binary_data_ui_small_efnt_start");
-extern const uint8_t uiSmall_end[] asm("_binary_data_ui_small_efnt_end");
-extern const uint8_t uiBig_start[] asm("_binary_data_ui_big_efnt_start");
-extern const uint8_t uiBig_end[] asm("_binary_data_ui_big_efnt_end");
 #define EMBED(n)                                                         extern const uint8_t n##_start[] asm("_binary_data_" #n "_efnt_start");   extern const uint8_t n##_end[] asm("_binary_data_" #n "_efnt_end");
 EMBED(desk_clock)
 EMBED(desk_num54)
 EMBED(desk_num34)
 EMBED(desk_num24)
-EMBED(desk_note)
-EMBED(ui_han_20)
-EMBED(ui_han_26)
 // U8g2_for_Adafruit_GFX.cpp 里的函数（头文件没声明）：字体里没有这个字返回 nullptr
 const uint8_t *u8g2_font_get_glyph_data(u8g2_font_t *u8g2, uint16_t encoding);
 namespace gfx {
@@ -43,7 +36,7 @@ static const EFont *efontFor(Font f) {
   if (f == Font::Ui) return &s_ui;
   if (f == Font::Small) return &s_small;
   const EFont *e = f == Font::Clock ? &s_clock : f == Font::Value ? &s_num54 : f == Font::Num ? &s_num34
-                 : f == Font::NumSmall ? &s_num24 : f == Font::Note ? &s_note : nullptr;
+                 : f == Font::NumSmall ? &s_num24 : nullptr;
   return e && e->loaded() ? e : nullptr;
 }
 
@@ -73,23 +66,13 @@ void begin() {
   u8g2.begin(d());
   u8g2.setFontDirection(0);
   use(Font::Ui, EPD_BLACK);
-  s_wqyW = (uint8_t *)ps_malloc(65536);
-  if (s_wqyW) memset(s_wqyW, 0xFF, 65536);
-  // 正文字库的固定区：开机趁 PSRAM 还完整时分一次，以后换字号都读进这里（不会被碎片卡住）
-  uint8_t *arena = (uint8_t *)ps_malloc(BODY_FONT_ARENA);
-  uint8_t *adv = (uint8_t *)ps_malloc(65536);
-  if (arena && adv) s_body.useArena(arena, BODY_FONT_ARENA, adv);
-  else Serial.println("[字库] 分不到固定区，换字号时可能因为内存碎片失败");
   if (bigScreen()) {
-    s_bigUi = s_ui.loadMem(uiBig_start, uiBig_end - uiBig_start) && s_small.loadMem(uiSmall_start, uiSmall_end - uiSmall_start);
+    s_bigUi = s_ui.loadMem(uiFont26, sizeof(uiFont26)) && s_small.loadMem(uiFont20, sizeof(uiFont20));
     if (!s_bigUi) Serial.println("[界面] 固件里的界面字体坏了，用文泉驿");
-    s_smallHan.loadMem(ui_han_20_start, ui_han_20_end - ui_han_20_start);
-    s_uiHan.loadMem(ui_han_26_start, ui_han_26_end - ui_han_26_start);
     s_clock.loadMem(desk_clock_start, desk_clock_end - desk_clock_start);
     s_num54.loadMem(desk_num54_start, desk_num54_end - desk_num54_start);
     s_num34.loadMem(desk_num34_start, desk_num34_end - desk_num34_start);
     s_num24.loadMem(desk_num24_start, desk_num24_end - desk_num24_start);
-    s_note.loadMem(desk_note_start, desk_note_end - desk_note_start);
   }
 }
 
@@ -115,19 +98,56 @@ static void drawBits(const Glyph &g, int x, int y, uint16_t color) {
       if (g.bits[r * stride + (c >> 3)] & (0x80 >> (c & 7))) d().drawPixel(x + g.xo + c, y - g.yo + r, color);
 }
 
-// 大屏界面：先用主字库，再找同字号的固件补字；罕见字仍可用已加载的正文补。
+// 动态书名、章节等按当前界面字号绘制。测宽和渲染必须使用相同的缩放及前进宽度。
+static int scaledGlyph(const Glyph &g, int size, int target, int x, int y, uint16_t color, bool draw) {
+  auto scale = [=](int v) { return (v * target + (v < 0 ? -size / 2 : size / 2)) / size; };
+  if (draw && g.w && g.h) {
+    const int w = max(1, scale(g.w)), h = max(1, scale(g.h)), stride = (g.w + 7) / 8;
+    x += scale(g.xo);
+    y -= scale(g.yo);
+    for (int row = 0; row < h; ++row) {
+      const uint8_t *src = g.bits + ((2 * row + 1) * g.h / (2 * h)) * stride;
+      for (int col = 0; col < w; ++col) {
+        int u = (2 * col + 1) * g.w / (2 * w);
+        if (src[u / 8] & (0x80 >> (u & 7))) d().drawPixel(x + col, y + row, color);
+      }
+    }
+  }
+  return max(1, scale(g.adv));
+}
+
 static int runE(const EFont &F, int x, int y, const char *s, uint16_t color, bool draw) {
-  const EFont *fallback = &F == &s_small ? &s_smallHan : &F == &s_ui ? &s_uiHan : nullptr;
+  const bool ui = &F == &s_small || &F == &s_ui;
+  // 阅读时复用内存中的正文字库。桌面重建睡前帧时使用一致的板载字形。
+  const bool useBody = ui && s_body.loaded() && s_body.size() && app::rootIsReader();
   uint32_t n = strlen(s), i = 0;
   int x0 = x;
   while (i < n) {
     uint32_t cp = utf8Next(s, n, i);
     Glyph g;
-    if (F.glyph(cp, g) || (fallback && fallback->glyph(cp, g)) ||
-        (s_body.loaded() && s_body.glyph(cp, g))) {
+    int sourceSize;
+    if (F.glyph(cp, g)) {
       if (draw) drawBits(g, x, y, color);
       x += g.adv;
+    } else if (useBody && s_body.glyph(cp, g)) {
+      x += scaledGlyph(g, s_body.size(), F.size(), x, y, color, draw);
+    } else if (ui && (sourceSize = boardGlyph(cp, g))) {
+      x += scaledGlyph(g, sourceSize, F.size(), x, y, color, draw);
+    } else if (!useBody && s_body.loaded() && s_body.glyph(cp, g) && s_body.size()) {
+      x += scaledGlyph(g, s_body.size(), ui ? F.size() : s_body.size(), x, y, color, draw);
     } else {
+      // 空板没有安装板载文楷，仍可显示文泉驿收录的常用汉字。
+      if (ui && cp < 0x10000) {
+        use(Font::Ui, color);
+        if (u8g2_font_get_glyph_data(&u8g2.u8g2, cp)) {
+          char b[5] = {};
+          utf8Encode(cp, b);
+          int w = u8g2.getUTF8Width(b);
+          if (draw) u8g2.drawUTF8(x + (F.size() - w) / 2, y - (F.size() - 16) / 2, b);
+          x += F.size();
+          continue;
+        }
+      }
       int b = F.ascent();
       if (draw) d().drawRect(x + 1, y - b + 1, b - 2, b - 1, color);
       x += b;
@@ -280,6 +300,17 @@ static int wqyWidth(uint32_t cp) {
 }
 
 bool bodyLoad(const String &path) {
+  // 桌面补字不占用正文工作区，首次进入阅读才申请。
+  static bool prepared = false;
+  if (!prepared) {
+    prepared = true;
+    s_wqyW = (uint8_t *)ps_malloc(65536);
+    if (s_wqyW) memset(s_wqyW, 0xFF, 65536);
+    uint8_t *arena = (uint8_t *)ps_malloc(BODY_FONT_ARENA);
+    uint8_t *adv = (uint8_t *)ps_malloc(65536);
+    if (arena && adv) s_body.useArena(arena, BODY_FONT_ARENA, adv);
+    else { free(arena); free(adv); }
+  }
   if (path.length() == 0) { s_body.unload(); return true; }
   return s_body.load(path);
 }

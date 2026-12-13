@@ -5,8 +5,7 @@
 // （/.reader/<编号>.txt），同时扫出目录信息（章节、标题段）存成 .bkm。以后再打开直接读缓存，书改了才重新导入。
 // 分页表按版面（字体、字号、行距、边距）存成 .pg，换回同样的版面不用再排。
 //
-// 内存里只放阅读位置附近的一段正文（"窗口"）：整本放得下（≤ BOOK_WINDOW_MAX）就整本，
-// 放不下就放全书的 20%（最少 1MB，最多 BOOK_WINDOW_MAX），翻出窗口再从卡上补。书多大都能读。
+// 以当前页为中心，顺读按需增大，跳转时缩回小窗口。
 #include <Arduino.h>
 
 #include <vector>
@@ -15,6 +14,7 @@
 
 bool bookOpen(const String &path);  // BUILTIN_PATH = 内置文章；失败时原来的书不动
 bool bookIsOpen();
+void bookSpeechMode(bool active);
 String bookPath();
 String bookTitle();
 String bookError();                 // 最近一次打开失败的原因

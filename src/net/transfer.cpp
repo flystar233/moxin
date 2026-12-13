@@ -11,6 +11,7 @@
 #include "core/ota.h"
 #include "core/settings.h"
 #include "voice/tts.h"
+#include "ui/views.h"
 #include "wifi.h"
 
 namespace net {
@@ -426,6 +427,8 @@ static void onUpload() {
   app::markActivity();
   if (u.status == UPLOAD_FILE_START) {
     String dir = s_srv->arg("dir");
+    if (s_up) s_up.close();
+    s_upTmp = "";
     s_upName = baseName(u.filename);
     s_upErr = "";
     s_upOk = s_sd && s_wbuf && allowedDir(dir) && s_upName.length() && !s_upName.startsWith(".") && okExt(dir, s_upName);
@@ -452,12 +455,11 @@ static void onUpload() {
     }
     s_upBytes += u.currentSize;
   } else if (u.status == UPLOAD_FILE_END) {
-    if (!s_upOk) return;
-    flushBuf();
-    s_up.close();
+    if (!s_upTmp.length()) return;
+    if (s_upOk) flushBuf();
+    if (s_up) s_up.close();
     if (s_upOk) {
-      if (SD_MMC.exists(s_upPath)) SD_MMC.remove(s_upPath);
-      s_upOk = SD_MMC.rename(s_upTmp, s_upPath);
+      s_upOk = sdCommitUpload(s_upPath, s_upBytes);
     }
     if (!s_upOk) {
       SD_MMC.remove(s_upTmp);
@@ -520,7 +522,11 @@ static void firmwareDone() {
 bool transferStart(String *why) {
   if (s_on) return true;
   if (tts::active()) tts::stop();  // 语音朗读也在用 Wi-Fi，先停掉
-  while (busy()) delay(50);  // 后台对时正在用 Wi-Fi
+  if (busy()) {
+    if (why) *why = "网络任务尚未结束，请稍后重试";
+    return false;
+  }
+  reader::flushProgress();
   setCpuFrequencyMhz(240);
   String w;
   bool sta = hasCredentials() && connect(12000, &w);
