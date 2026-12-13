@@ -26,7 +26,10 @@ void drawBusyBox(const char *msg) { box(msg, "", ""); }
 void bootBanner(const char *msg) {
   gfx::clear();
   ui::BoxRect r = ui::box(msg);
-  gfx::d().forcePartialRect(r.x, r.y, r.w, r.h);
+  int pad = max(2, P(4));
+  int w = min(gfx::W() - r.x, r.w + pad);
+  int h = min(gfx::H() - r.y, r.h + pad);
+  gfx::d().forcePartialRect(r.x, r.y, w, h);
   gfx::show(false);
 }
 
@@ -65,7 +68,7 @@ class ConfirmView : public View {
   bool acceptsPose() const override { return false; }
   void draw() override {
     app::drawBelow(this);
-    ui::box(t_, l_, "翻页选择　菜单确定　长按菜单取消", selected_ ? 1 : 0);
+    ui::box(t_, l_, "翻页选择  ·  菜单确认  ·  长按取消", selected_ ? 1 : 0);
   }
   void onKey(Key k, Press p) override {
     if (k != Key::Menu) {
@@ -97,24 +100,50 @@ class JumpView : public View {
   JumpView() : pm_(bookPermille()) { pm_ = pm_ / 10 * 10; }
   const char *name() const override { return "jump"; }
   void draw() override {
-    const int W = gfx::W(), H = gfx::H();
-    frame("跳转进度", "翻页键 ±1%　长按 ±10%　菜单键跳转");
+    const int W = gfx::W();
+    char curStr[24];
+    snprintf(curStr, sizeof(curStr), "当前 %d%%", bookPermille() / 10);
+    ui::frame("跳转进度", "翻页 ±1%  ·  长按 ±10%  ·  菜单确认  ·  长按返回", curStr);
+    const int top = ui::bodyTop(), bot = ui::bodyBottom();
+    const int cy = (top + bot) / 2;
+
     char buf[32];
     snprintf(buf, sizeof(buf), "%d%%", pm_ / 10);
-    int cy = H / 2;
-    gfx::textCenter(W / 2, cy - P(10), buf, Font::Value);
-    int barW = W - 4 * M, x = 2 * M;
-    gfx::d().drawRect(x, cy + P(6), barW, P(10), EPD_BLACK);
-    gfx::d().fillRect(x + 2, cy + P(6) + 2, (barW - 4) * pm_ / 1000, P(10) - 4, EPD_BLACK);
-    // 当前位置的小三角
-    int cx = x + 2 + (barW - 4) * bookPermille() / 1000;
-    gfx::d().fillTriangle(cx - P(4), cy + P(24), cx + P(4), cy + P(24), cx, cy + P(18), EPD_BLACK);
+    gfx::textCenter(W / 2, cy - P(22), buf, Font::Value);
+
+    const int barW = W - 4 * M, x = 2 * M, barY = cy - P(4), barH = max(6, P(9)), rad = barH / 2;
+    gfx::fillRoundStipple(x, barY, barW, barH, rad, 0);
+    gfx::d().drawRoundRect(x, barY, barW, barH, rad, EPD_BLACK);
+    if (pm_ > 0) {
+      int fw = max(barH, barW * pm_ / 1000);
+      gfx::d().fillRoundRect(x, barY, fw, barH, rad, EPD_BLACK);
+    }
+    int tx = x + barW * pm_ / 1000;
+    gfx::d().fillCircle(tx, barY + barH / 2, max(4, P(5)), EPD_BLACK);
+    gfx::d().fillCircle(tx, barY + barH / 2, max(2, P(2)), EPD_WHITE);
+
+    // 刻度线（0 / 25 / 50 / 75 / 100%）
+    for (int k = 0; k <= 4; k++) {
+      int kx = x + (barW - 1) * k / 4;
+      gfx::d().drawFastVLine(kx, barY + barH + P(2), k % 2 == 0 ? P(4) : P(2), EPD_BLACK);
+    }
+    // 当前阅读位置标记
+    int cx = x + barW * bookPermille() / 1000;
+    gfx::d().fillTriangle(cx - P(4), barY + barH + P(12), cx + P(4), barY + barH + P(12), cx, barY + barH + P(6), EPD_BLACK);
+
     uint32_t off = target();
     int page = bookPageOf(off);
     int ci = bookChapterAt(off);
     snprintf(buf, sizeof(buf), "第 %d / %d 页", page + 1, bookPageCount());
-    gfx::textCenter(W / 2, cy + P(46), buf, Font::Small);
-    if (ci >= 0) gfx::textCenter(W / 2, cy + P(66), gfx::fit(bookChapterTitle(ci), Font::Small, W - 4 * M), Font::Small);
+    const int cardW = min(barW, W - 2 * M), cardX = (W - cardW) / 2;
+    const int cardY = cy + P(24);
+    const int cardH = ci >= 0 ? gfx::lineH(Font::Ui) + gfx::lineH(Font::Small) + P(18) : gfx::lineH(Font::Ui) + P(14);
+    gfx::shadowCard(cardX, cardY, cardW, cardH, max(3, P(5)), max(1, P(2)), max(1, P(1)));
+    gfx::textCenterBold(W / 2, cardY + P(8) + gfx::ascent(Font::Ui), buf, Font::Ui);
+    if (ci >= 0) {
+      String ch = gfx::fit(bookChapterTitle(ci), Font::Small, cardW - P(20));
+      gfx::textCenter(W / 2, cardY + P(12) + gfx::lineH(Font::Ui) + gfx::ascent(Font::Small), ch, Font::Small);
+    }
   }
   void onKey(Key k, Press p) override {
     if (k == Key::Menu) {
@@ -200,9 +229,30 @@ class CalView : public View {
   bool acceptsPose() const override { return false; }
   uint32_t idleMs() const override { return 60000; }
   void draw() override {
-    const int W = gfx::W(), H = gfx::H();
-    ui::frame("姿态校准", step_ == 1 ? "拿稳后按菜单继续　长按菜单取消" : "拿稳后按菜单保存　长按菜单取消", step_ == 1 ? "1 / 2" : "2 / 2");
-    int y = ui::paragraph(W / 2, H / 2 - P(12),
+    const int W = gfx::W();
+    ui::frame("姿态校准", step_ == 1 ? "拿稳后按菜单继续  ·  长按菜单取消" : "拿稳后按菜单保存  ·  长按菜单取消", step_ == 1 ? "1 / 2" : "2 / 2");
+    const int top = ui::bodyTop(), bot = ui::bodyBottom();
+    const int midY = (top + bot) / 2;
+    auto &d = gfx::d();
+    // 设备姿态示意图
+    const int dw = step_ == 1 ? P(42) : P(64), dh = step_ == 1 ? P(64) : P(42);
+    const int dx = W / 2 - dw / 2, dy = midY - P(18) - dh;
+    gfx::shadowCard(dx, dy, dw, dh, max(3, P(4)), max(1, P(2)), max(1, P(1)));
+    d.drawRoundRect(dx + P(4), dy + P(4), dw - 2 * P(4), dh - 2 * P(4), max(2, P(2)), EPD_BLACK);
+    if (step_ == 1) {
+      // 按键在右，Type-C 接口朝下
+      d.fillRoundRect(dx + dw - max(2, P(2)), dy + P(14), P(4), P(22), 1, EPD_BLACK);
+      d.fillRect(W / 2 - P(4), dy + dh - P(2), P(8), P(3), EPD_BLACK);
+    } else {
+      // 按键朝上
+      d.fillRoundRect(W / 2 - P(11), dy - max(2, P(2)), P(22), P(4), 1, EPD_BLACK);
+    }
+    // 朝上箭头
+    int ay = dy - P(10);
+    d.drawFastVLine(W / 2, ay - P(10), P(10), EPD_BLACK);
+    d.fillTriangle(W / 2, ay - P(12), W / 2 - P(4), ay - P(6), W / 2 + P(4), ay - P(6), EPD_BLACK);
+
+    int y = ui::paragraph(W / 2, midY + P(14),
                           step_ == 1 ? "竖直握持，按键在右，Type-C 接口朝下" : "横向立起，按键朝上", Font::Ui,
                           W - 2 * M - 2 * ui::pad(), 3);
     if (msg_.length()) ui::paragraph(W / 2, y + P(10), msg_, Font::Small, W - 2 * M - 2 * ui::pad(), 2);
@@ -279,32 +329,38 @@ void drawShutdownScreen(const char *reason) {
   const bool land = W == ART_LAND_W && H == ART_LAND_H, port = W == ART_PORT_W && H == ART_PORT_H;
   if (land || port) {
     gfx::d().drawBitmap(0, 0, land ? ART_LAND : ART_PORT, W, H, EPD_BLACK);
-    const int x = P(14), maxW = (land ? ART_LAND_TEXT_X1 : ART_PORT_TEXT_X1) - 2 * x;
+    const int bx = P(14), maxX = land ? ART_LAND_TEXT_X1 : ART_PORT_TEXT_X1;
+    const int x = bx + P(9), maxW = maxX - x - P(10);
     const int step = gfx::lineH(Font::Small) + P(2);
-    int y = (land ? ART_LAND_TEXT_Y : ART_PORT_TEXT_Y) + P(2) + gfx::ascent(Font::Ui);
+    const int y0 = (land ? ART_LAND_TEXT_Y : ART_PORT_TEXT_Y);
+    int y = y0 + gfx::ascent(Font::Small) + P(1);
     String l1 = reason ? String(reason) : String("已关机");
-    int w1 = gfx::text(x, y, l1, Font::Ui);
-    gfx::text(x + 1, y, l1, Font::Ui);  // 描一遍，粗一点
+    int barH = min(H - y0 - P(5), step * 3 + P(6));
+    gfx::d().fillRoundRect(bx, y0 + 1, max(2, P(2)), barH, 1, EPD_BLACK);
+    int w1 = gfx::badge(x, y, l1, Font::Small, true);
     String hint = reason ? "充上电后长按电源键 3 秒开机" : "长按电源键 3 秒开机";
-    gfx::text(x + w1 + P(10), y, gfx::fit(hint, Font::Small, maxW - w1 - P(10)), Font::Small);
-    y += step + P(1);
+    gfx::text(x + w1 + P(8), y, gfx::fit(hint, Font::Small, maxW - w1 - P(8)), Font::Small);
+    y += P(6);
+    gfx::dottedHLine(x, y, maxW, max(2, P(2)));
+    y += P(3) + gfx::ascent(Font::Small);
     gfx::text(x, y, gfx::fit(shutdownWhen(), Font::Small, maxW), Font::Small);
     y += step;
-    gfx::text(x, y, shutdownBook(maxW), Font::Small);
+    String bk = shutdownBook(maxW);
+    if (bk.length()) gfx::text(x, y, bk, Font::Small);
     return;
   }
-  // 其他屏（4.2 寸测试屏）：简单版
+  // 其他屏（4.2 寸测试屏）：精致卡片版
   const SysState &s = app::sys();
   char buf[96];
-  gfx::d().drawRect(P(8), P(8), W - P(16), H - P(16), EPD_BLACK);
-  gfx::d().drawRect(P(11), P(11), W - P(22), H - P(22), EPD_BLACK);
+  gfx::drawRoundFrame(P(8), P(8), W - P(16), H - P(16), P(4), 1);
+  gfx::drawRoundFrame(P(11), P(11), W - P(22), H - P(22), P(3), 1);
 
-  int cy = H / 2 - P(30);
+  int cy = H / 2 - P(28);
   int r = P(14), ix = W / 2, iy = cy - P(30);  // 电源键图标
-  for (int k = 0; k < P(2); k++) gfx::d().drawCircle(ix, iy, r - k, EPD_BLACK);
+  for (int k = 0; k < max(1, P(2)); k++) gfx::d().drawCircle(ix, iy, r - k, EPD_BLACK);
   gfx::d().fillRect(ix - P(4), iy - r - 2, P(8), r, EPD_WHITE);
   gfx::d().fillRect(ix - P(1), iy - r - 2, P(3), r + 2, EPD_BLACK);
-  gfx::textCenter(W / 2, cy + P(10) + gfx::ascent(Font::Ui) / 2, reason ? reason : "已关机");
+  gfx::textCenterBold(W / 2, cy + P(10) + gfx::ascent(Font::Ui) / 2, reason ? reason : "已关机");
   gfx::textCenter(W / 2, cy + P(36) + gfx::ascent(Font::Ui) / 2, reason ? "充上电后长按电源键 3 秒开机" : "长按电源键 3 秒开机", Font::Small);
 
   String last = libraryLastPath();

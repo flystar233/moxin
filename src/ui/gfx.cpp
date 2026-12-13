@@ -229,10 +229,34 @@ int glyphTop(Font f, uint32_t cp) {
   return ascent(f);
 }
 
+void glyphBounds(Font f, uint32_t cp, int &top, int &bot) {
+  Glyph g;
+  if (const EFont *F = efontFor(f)) {
+    if (F->glyph(cp, g)) {
+      top = g.yo;
+      bot = max(0, (int)g.h - (int)g.yo);
+      return;
+    }
+  }
+  top = ascent(f);
+  bot = 0;
+}
+
 int lineH(Font f) {
   if (const EFont *F = efontFor(f)) return F->ascent() + F->descent();
   u8g2.setFont(u8font(f));
   return u8g2.getFontAscent() - u8g2.getFontDescent();
+}
+
+int textBold(int x, int y, const String &s, Font f, uint16_t color) {
+  int w = text(x, y, s, f, color);
+  text(x + 1, y, s, f, color);
+  return w + 1;
+}
+
+void textCenterBold(int cx, int y, const String &s, Font f, uint16_t color) {
+  int x = cx - (textW(s, f) + 1) / 2;
+  textBold(x, y, s, f, color);
 }
 
 String fit(const String &s, Font f, int maxW) {
@@ -253,24 +277,116 @@ String fit(const String &s, Font f, int maxW) {
 
 void battery(int x, int y, int w, int h, int pct, bool charging) {
   EpdPanel &g = d();
-  g.drawRect(x, y, w, h, EPD_BLACK);
-  g.fillRect(x + w, y + h / 4, 2, h - 2 * (h / 4), EPD_BLACK);
-  int fill = (w - 4) * constrain(pct, 0, 100) / 100;
-  if (fill > 0) g.fillRect(x + 2, y + 2, fill, h - 4, EPD_BLACK);
-  if (charging) {  // 闪电：在电池中间画一个白边的折线
+  int r = max(2, h / 5);
+  g.drawRoundRect(x, y, w, h, r, EPD_BLACK);
+  int nubH = max(4, h / 2);
+  int nubW = max(2, px(1));
+  g.fillRoundRect(x + w, y + (h - nubH) / 2, nubW, nubH, 1, EPD_BLACK);
+  int innerW = w - 4;
+  int fill = innerW * constrain(pct, 0, 100) / 100;
+  if (pct > 0 && fill < 2) fill = 2;
+  if (fill > 0) g.fillRoundRect(x + 2, y + 2, fill, h - 4, max(1, r - 1), EPD_BLACK);
+  if (charging) {  // 闪电：在电池中间画一个带白边的高对比折线
     int cx = x + w / 2, cy = y + h / 2;
-    for (int dx = -1; dx <= 1; dx++) {
-      g.drawLine(cx + 2 + dx, y + 1, cx - 2 + dx, cy, EPD_WHITE);
-      g.drawLine(cx - 2 + dx, cy, cx + 2 + dx, cy, EPD_WHITE);
-      g.drawLine(cx + 2 + dx, cy, cx - 2 + dx, y + h - 2, EPD_WHITE);
+    int dx1 = max(2, w / 10), dy1 = max(3, h / 2 - 2);
+    for (int ox = -1; ox <= 1; ox++) {
+      g.drawLine(cx + 1 + ox, y + 1, cx - dx1 + ox, cy, EPD_WHITE);
+      g.drawLine(cx - dx1 + ox, cy, cx + dx1 + ox, cy, EPD_WHITE);
+      g.drawLine(cx + dx1 + ox, cy, cx - 1 + ox, y + h - 2, EPD_WHITE);
     }
-    g.drawLine(cx + 2, y + 1, cx - 2, cy, EPD_BLACK);
-    g.drawLine(cx - 2, cy, cx + 2, cy, EPD_BLACK);
-    g.drawLine(cx + 2, cy, cx - 2, y + h - 2, EPD_BLACK);
+    g.drawLine(cx + 1, y + 1, cx - dx1, cy, EPD_BLACK);
+    g.drawLine(cx - dx1, cy, cx + dx1, cy, EPD_BLACK);
+    g.drawLine(cx + dx1, cy, cx - 1, y + h - 2, EPD_BLACK);
+    (void)dy1;
   }
 }
 
 void hline(int x, int y, int w) { d().drawFastHLine(x, y, w, EPD_BLACK); }
+
+void dottedHLine(int x, int y, int w, int step, uint16_t color) {
+  EpdPanel &g = d();
+  step = max(2, step);
+  for (int i = 0; i < w; i += step) g.drawPixel(x + i, y, color);
+}
+
+void dottedVLine(int x, int y, int h, int step, uint16_t color) {
+  EpdPanel &g = d();
+  step = max(2, step);
+  for (int i = 0; i < h; i += step) g.drawPixel(x, y + i, color);
+}
+
+static inline bool stippleHit(int x, int y, uint8_t density) {
+  if (density == 0) return ((x & 1) == 0) && ((y & 1) == 0);
+  if (density == 1) return ((x + y) & 1) == 0;
+  return ((x & 1) == 0) || ((y & 1) == 0);
+}
+
+void fillStipple(int x, int y, int w, int h, uint8_t density, uint16_t color) {
+  EpdPanel &g = d();
+  for (int yy = y; yy < y + h; yy++)
+    for (int xx = x; xx < x + w; xx++)
+      if (stippleHit(xx, yy, density)) g.drawPixel(xx, yy, color);
+}
+
+void fillRoundStipple(int x, int y, int w, int h, int r, uint8_t density, uint16_t color) {
+  if (r <= 1) { fillStipple(x, y, w, h, density, color); return; }
+  EpdPanel &g = d();
+  int r2 = r * r;
+  for (int dy = 0; dy < h; dy++) {
+    for (int dx = 0; dx < w; dx++) {
+      int cx = dx < r ? r - dx : (dx >= w - r ? dx - (w - 1 - r) : 0);
+      int cy = dy < r ? r - dy : (dy >= h - r ? dy - (h - 1 - r) : 0);
+      if (cx > 0 && cy > 0 && cx * cx + cy * cy > r2) continue;
+      if (stippleHit(x + dx, y + dy, density)) g.drawPixel(x + dx, y + dy, color);
+    }
+  }
+}
+
+void drawRoundFrame(int x, int y, int w, int h, int r, int thickness, uint16_t color) {
+  EpdPanel &g = d();
+  for (int i = 0; i < thickness; i++) {
+    int rr = max(0, r - i);
+    g.drawRoundRect(x + i, y + i, w - 2 * i, h - 2 * i, rr, color);
+  }
+}
+
+void shadowCard(int x, int y, int w, int h, int r, int shadow, int border) {
+  EpdPanel &g = d();
+  if (shadow > 0) fillRoundStipple(x + shadow, y + shadow, w, h, r, 1, EPD_BLACK);
+  g.fillRoundRect(x, y, w, h, r, EPD_WHITE);
+  if (border > 0) drawRoundFrame(x, y, w, h, r, border, EPD_BLACK);
+}
+
+int badge(int x, int base, const String &s, Font f, bool filled) {
+  const int tw = textW(s, f), padX = px(4), padY = max(2, px(2));
+  const int asc = ascent(f);
+  const int w = tw + 2 * padX;
+  const int h = asc + 2 * padY;
+  const int y = base - asc - padY + 1;
+  const int r = max(2, px(3));
+  if (filled) d().fillRoundRect(x, y, w, h, r, EPD_BLACK);
+  else {
+    d().fillRoundRect(x, y, w, h, r, EPD_WHITE);
+    d().drawRoundRect(x, y, w, h, r, EPD_BLACK);
+  }
+  text(x + padX, base, s, f, filled ? EPD_WHITE : EPD_BLACK);
+  return w;
+}
+
+void toggleSwitch(int rightX, int cy, bool on) {
+  const int w = px(26), h = px(13), r = h / 2;
+  const int x = rightX - w, y = cy - h / 2;
+  const int kr = max(2, h / 2 - max(2, px(2)));
+  EpdPanel &g = d();
+  if (on) {
+    g.fillRoundRect(x, y, w, h, r, EPD_BLACK);
+    g.fillCircle(x + w - h / 2, cy, kr, EPD_WHITE);
+  } else {
+    g.fillRoundRect(x, y, w, h, r, EPD_WHITE);
+    drawRoundFrame(x, y, w, h, r, max(1, px(1)), EPD_BLACK);
+    g.fillCircle(x + h / 2, cy, kr, EPD_BLACK);
+  }
+}
 
 // ---------------------------------------------------------------------
 // 正文

@@ -40,25 +40,42 @@ View *newDeskView() { return new DeskView(); }
 
 static int P(int v) { return gfx::px(v); }  // 按 400×300 定的尺寸，800×480 上 ×1.6
 
-// 反白的小标签（"该开窗了""电量低"），x 是字的左边，返回占的宽度
-static int tag(int x, int base, const String &s) {
-  const int w = gfx::textW(s, Font::Small), pad = P(4);
-  gfx::d().fillRect(x - pad, base - gfx::ascent(Font::Small) - P(1), w + 2 * pad, gfx::lineH(Font::Small) + P(1), EPD_BLACK);
-  gfx::text(x, base, s, Font::Small, EPD_WHITE);
-  return w + 2 * pad;
+// 桌面右栏环境传感器的极简微图标（10×10 逻辑像素基准）
+static void sensorIcon(int cx, int cy, int kind) {
+  auto &d = gfx::d();
+  int r = max(2, P(4));
+  if (kind == 0) {
+    // 二氧化碳 / 空气：三个错落圆点
+    int dr = max(1, P(1));
+    d.fillCircle(cx - P(3), cy + P(1), dr, EPD_BLACK);
+    d.fillCircle(cx + P(2), cy - P(2), dr, EPD_BLACK);
+    d.fillCircle(cx + P(3), cy + P(3), dr, EPD_BLACK);
+    d.drawCircle(cx, cy, r + P(1), EPD_BLACK);
+  } else if (kind == 1) {
+    // 温度计
+    int br = max(2, P(2));
+    d.drawRoundRect(cx - max(1, P(1)), cy - P(5), max(3, P(3)), P(8), 1, EPD_BLACK);
+    d.fillCircle(cx, cy + P(3), br, EPD_BLACK);
+    d.drawFastVLine(cx, cy - P(2), P(5), EPD_BLACK);
+  } else {
+    // 湿度水滴
+    d.fillCircle(cx, cy + P(2), max(2, P(3)), EPD_BLACK);
+    d.fillTriangle(cx, cy - P(5), cx - max(2, P(3)), cy + P(1), cx + max(2, P(3)), cy + P(1), EPD_BLACK);
+    d.drawPixel(cx - 1, cy + P(2), EPD_WHITE);
+  }
 }
 
 void DeskView::draw() {
   const SysState &s = app::sys();
-  const int W = gfx::W(), H = gfx::H(), M = P(25);
+  const int W = gfx::W(), H = gfx::H(), M = P(24);
   char buf[64];
 
-  // ---- 顶行 ----
-  const int hb = P(36);
-  // 右边：电量（图标在最右，百分比在左），用电池且电量低时前面加反白"电量低"
-  const int bw = P(16), bh = P(8);
-  int xr = W - M - bw - 3;
-  gfx::battery(xr, hb - bh, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
+  // ---- 顶行状态栏 ----
+  const int hb = P(29);
+  const int bw = P(18), bh = P(9);
+  int numTop = gfx::glyphTop(Font::NumSmall, '0');
+  int xr = W - M - bw - P(2);
+  gfx::battery(xr, hb - numTop / 2 - bh / 2, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
   xr -= P(5);
   if (s.bat.ok) {
     snprintf(buf, sizeof(buf), "%d%%", s.bat.soc);
@@ -66,67 +83,88 @@ void DeskView::draw() {
     gfx::text(xr, hb, buf, Font::NumSmall);
   }
   if (s.bat.ok && !s.usb && s.bat.mv && s.bat.mv < BAT_LOW_MV) {
-    xr -= P(8) + gfx::textW("电量低", Font::Small) + P(4);
-    tag(xr, hb, "电量低");
+    int lw = gfx::textW("电量低", Font::Small) + P(8);
+    xr -= P(8) + lw;
+    gfx::badge(xr, hb, "电量低", Font::Small, true);
   }
   if (s.timeOk) {
-    snprintf(buf, sizeof(buf), "%d月%d日  星期%s", s.now.month, s.now.day, WEEK[s.now.weekday % 7]);
-    gfx::text(M, hb, buf);
-    // 农历 · 节气（最近的一个节气；当天是节气就是它）
+    snprintf(buf, sizeof(buf), "%d月%d日", s.now.month, s.now.day);
+    int dx = gfx::textBold(M, hb, buf, Font::Ui);
+    snprintf(buf, sizeof(buf), " · 星期%s", WEEK[s.now.weekday % 7]);
+    gfx::text(M + dx, hb, buf, Font::Ui);
     LunarDate l;
     String right;
     if (lunarFromSolar(s.now.year, s.now.month, s.now.day, l)) right = lunarText(l).c_str();
     int since;
     int t = solarTermLatest(s.now.year, s.now.month, s.now.day, since);
     if (t >= 0) right += String(right.length() ? " · " : "") + solarTermName(t);
-    if (right.length()) gfx::textRight(xr - P(14), hb, right);
+    if (right.length()) gfx::textRight(xr - P(14), hb, right, Font::Small);
   }
+  gfx::hline(M, P(42), W - 2 * M);
 
-  // ---- 中间：上下边界，右栏 ----
-  const int top = P(57), bot = H - P(80);
-  const bool col = s.co2Present;  // 温湿度也是 CO2 传感器那块板上的，没有它就没有右栏
-  const int colX = col ? W * 27 / 40 : W - M;
+  // ---- 中间：大时钟 + 右侧环境卡片 ----
+  const int top = P(49), bot = H - P(72);
+  const bool col = s.co2Present;
+  const int colX = col ? W * 33 / 50 : W - M;
+  const int leftR = col ? colX - P(10) : W - M;
 
-  // 大时钟：在中间区域上下居中；有右栏时左对齐，没有就整行居中
   if (s.timeOk) {
     snprintf(buf, sizeof(buf), "%02d:%02d", s.now.hour, s.now.minute);
-    const int cap = gfx::glyphTop(Font::Clock, '0');
-    const int base = (top + bot) / 2 + cap / 2;
-    if (col) gfx::text(M - P(4), base, buf, Font::Clock);
-    else gfx::textCenter(W / 2, base, buf, Font::Clock);
-  } else {  // 没对时：不画假的钟，写清楚怎么办
+    int gTop = 0, gBot = 0;
+    gfx::glyphBounds(Font::Clock, '0', gTop, gBot);
+    int midY = (top + bot) / 2 - (s.clockStep > 1 ? P(7) : 0);
+    int base = midY + (gTop - gBot) / 2;
+    if (col) {
+      int cw = gfx::textW(buf, Font::Clock);
+      int cx = max(M, M + (leftR - M - cw) / 2);
+      gfx::text(cx, base, buf, Font::Clock);
+    } else {
+      gfx::textCenter(W / 2, base, buf, Font::Clock);
+    }
+  } else {
     const int mid = (top + bot) / 2;
-    const int center = col ? (M + colX) / 2 : W / 2;
-    gfx::textCenter(center, mid - P(4), "还没对时", Font::Ui);
-    gfx::textCenter(center, mid + P(20), "系统设置 → 日期与时间 → 现在联网对时", Font::Small);
+    const int center = col ? (M + leftR) / 2 : W / 2;
+    gfx::textCenter(center, mid - P(24), "--:--", Font::Value);
+    gfx::textCenterBold(center, mid + P(4), "还没对时", Font::Ui);
+    gfx::textCenter(center, mid + P(26), "系统设置 → 日期与时间 → 现在联网对时", Font::Small);
   }
 
   if (s.clockStep > 1) {
-    gfx::text(M, bot - P(1), s.clockStep == 30 ? "夜间 · 每 30 分钟更新" : "节能 · 每 5 分钟更新", Font::Small);
+    String note = s.clockStep == 30 ? "夜间 · 每 30 分钟更新" : "节能 · 每 5 分钟更新";
+    int nw = gfx::textW(note, Font::Small) + P(8);
+    int cx = col ? (M + leftR) / 2 : W / 2;
+    gfx::badge(cx - nw / 2, bot - P(5), note, Font::Small, false);
   }
 
   if (col) {
-    gfx::d().drawFastVLine(colX, top, bot - top, EPD_BLACK);
+    gfx::d().drawFastVLine(colX, top + P(6), bot - top - P(12), EPD_BLACK);
+    gfx::d().drawFastHLine(colX - P(2), top + P(6), P(5), EPD_BLACK);
+    gfx::d().drawFastHLine(colX - P(2), bot - P(6), P(5), EPD_BLACK);
     struct Row { const char *label, *unit; String value; bool alarm; };
     Row rows[3] = {
         {"二氧化碳", "ppm", s.clim.ok ? String(s.clim.co2) : String("--"), s.clim.ok && s.clim.co2 >= 1000},
         {"温度", "\xC2\xB0" "C", s.clim.ok ? String(s.clim.temp, 1) : String("--"), false},
         {"湿度", "%", s.clim.ok ? String((int)(s.clim.rh + 0.5f)) : String("--"), false},
     };
-    const int x0 = colX + P(20), pitch = (bot - top) / 3, item = P(44);
+    const int x0 = colX + P(14), rw = W - M - x0, pitch = (bot - top) / 3;
     for (int i = 0; i < 3; i++) {
-      const int y = top + pitch * i + (pitch - item) / 2;
-      const int lb = y + P(9);
-      gfx::text(x0, lb, rows[i].label, Font::Small);
-      if (rows[i].alarm) tag(x0 + gfx::textW(rows[i].label, Font::Small) + P(10), lb, "该开窗了");
-      const int vb = y + item;
+      const int yTop = top + pitch * i;
+      if (i > 0) gfx::dottedHLine(x0, yTop, rw, max(2, P(3)));
+      const int lb = yTop + P(17);
+      sensorIcon(x0 + P(5), lb - P(4), i);
+      gfx::text(x0 + P(13), lb, rows[i].label, Font::Small);
+      if (rows[i].alarm) {
+        int tw = gfx::textW("该开窗了", Font::Small) + P(8);
+        gfx::badge(W - M - tw, lb, "该开窗了", Font::Small, true);
+      }
+      const int vb = yTop + pitch - P(10);
       int vw = gfx::text(x0, vb, rows[i].value, Font::Value);
-      gfx::text(x0 + vw + P(4), vb, rows[i].unit, Font::Small);
+      gfx::text(x0 + vw + P(5), vb, rows[i].unit, Font::Small);
     }
   }
 
-  // ---- 底部：在读 ----
-  const int ry = H - P(65);
+  // ---- 底部：在读卡片与胶囊进度条 ----
+  const int ry = H - P(72);
   gfx::hline(M, ry, W - 2 * M);
   const String last = libraryLastPath();
   const int pm = progressPermille(last);
@@ -135,14 +173,19 @@ void DeskView::draw() {
   int pw = pct.length() ? gfx::textW(pct, Font::Num) : 0;
   if (pw) gfx::textRight(W - M, b2, pct, Font::Num);
   int x = M;
-  x += gfx::text(x, b2, "在读", Font::Small) + P(4);
-  const int room = W - M - (pw ? pw + P(16) : 0);  // 书名和章节能用到哪
+  x += gfx::badge(x, b2, "在读", Font::Small, true) + P(8);
+  const int room = W - M - (pw ? pw + P(16) : 0);
   String title = "《" + titleFromPath(last) + "》";
-  x += gfx::text(x, b2, gfx::fit(title, Font::Ui, room - x), Font::Ui) + P(6);
+  x += gfx::textBold(x, b2, gfx::fit(title, Font::Ui, max(P(30), room - x)), Font::Ui) + P(6);
   String ch = libraryLastChapter();
   if (ch.length() && room - x > P(30)) gfx::text(x, b2, gfx::fit(ch, Font::Small, room - x), Font::Small);
-  // 进度条：一条细线，读过的部分加粗
-  const int py = b2 + P(14);
-  gfx::hline(M, py, W - 2 * M);
-  if (pm > 0) gfx::d().fillRect(M, py - 2, (W - 2 * M) * pm / 1000, 5, EPD_BLACK);
+
+  const int py = ry + P(46), ph = max(4, P(4)), rad = ph / 2, barW = W - 2 * M;
+  gfx::fillRoundStipple(M, py, barW, ph, rad, 0);
+  gfx::d().drawRoundRect(M, py, barW, ph, rad, EPD_BLACK);
+  if (pm > 0) {
+    int fw = max(ph, barW * pm / 1000);
+    gfx::d().fillRoundRect(M, py, fw, ph, rad, EPD_BLACK);
+    if (pm < 1000) gfx::d().fillCircle(M + fw, py + ph / 2, max(2, P(3)), EPD_BLACK);
+  }
 }

@@ -37,10 +37,22 @@ void textRight(int xr, int y, const String &s, Font f = Font::Ui, uint16_t color
 int ascent(Font f);
 int lineH(Font f);
 int glyphTop(Font f, uint32_t cp);  // 这个字最高处在基线以上多少像素（数字字库按字形算，比 ascent 准）
+void glyphBounds(Font f, uint32_t cp, int &top, int &bot);  // 基线以上 top、基线以下 bot 像素
 String fit(const String &s, Font f, int maxW);  // 太长就截断加"…"
+
+int textBold(int x, int y, const String &s, Font f = Font::Ui, uint16_t color = EPD_BLACK);
+void textCenterBold(int cx, int y, const String &s, Font f = Font::Ui, uint16_t color = EPD_BLACK);
 
 void battery(int x, int y, int w, int h, int pct, bool charging);
 void hline(int x, int y, int w);
+void dottedHLine(int x, int y, int w, int step = 3, uint16_t color = EPD_BLACK);
+void dottedVLine(int x, int y, int h, int step = 3, uint16_t color = EPD_BLACK);
+void fillStipple(int x, int y, int w, int h, uint8_t density = 1, uint16_t color = EPD_BLACK);
+void fillRoundStipple(int x, int y, int w, int h, int r, uint8_t density = 0, uint16_t color = EPD_BLACK);
+void drawRoundFrame(int x, int y, int w, int h, int r, int thickness = 1, uint16_t color = EPD_BLACK);
+void shadowCard(int x, int y, int w, int h, int r, int shadow = 3, int border = 1);
+int badge(int x, int base, const String &s, Font f = Font::Small, bool filled = true);
+void toggleSwitch(int rightX, int cy, bool on);
 
 // 正文字体
 bool bodyLoad(const String &path);  // "" = 固件里的文泉驿 16

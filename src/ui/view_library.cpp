@@ -57,7 +57,7 @@ String volumeTag(const String &title,int prefix) {
   return suffix;
 }
 
-// 竖排按码点绘制，超长时保留首尾。返回是否需要在页眉补全标题。
+// 竖排按码点绘制，超长时保留首尾。返回是否需要在页脚补全标题。
 bool drawSpine(int slot,const BookEntry &book,bool active,bool selected,bool series,int pm) {
   int prefix=menu::spinePrefix(book.title.c_str());
   // 孤立的数字尾缀可能属于书名本身。
@@ -71,14 +71,35 @@ bool drawSpine(int slot,const BookEntry &book,bool active,bool selected,bool ser
   int cx=s.x+s.w/2,base=s.y+s.h;
   auto &d=gfx::d();
   uint16_t ink=selected ? EPD_WHITE : EPD_BLACK;
-  if (selected) d.fillRect(s.x,s.y,s.w,s.h,EPD_BLACK);
-  else for (int n=0;n<P(1);++n) d.drawRect(s.x+n,s.y+n,s.w-2*n,s.h-2*n,EPD_BLACK);
-  for (int dy : {P(6),P(8),s.h-P(8)}) d.drawFastHLine(s.x+P(4),s.y+dy,s.w-2*P(4),ink);
+  int rad=max(2,P(2));
 
-  int limit=base-P(15);
+  // 右侧书页厚度阴影
+  gfx::fillStipple(s.x+s.w,s.y+P(3),max(2,P(2)),s.h-P(3),1);
+  if (selected) {
+    d.fillRoundRect(s.x,s.y,s.w,s.h,rad,EPD_BLACK);
+    d.drawRoundRect(s.x+P(2),s.y+P(2),s.w-2*P(2),s.h-2*P(2),max(1,rad-1),EPD_WHITE);
+    // 顶部选中指示小三角
+    int py=s.y-P(3), pw=max(3,P(4)), ph=max(3,P(4));
+    d.fillTriangle(cx-pw,py-ph,cx+pw,py-ph,cx,py,EPD_BLACK);
+  } else {
+    d.fillRoundRect(s.x,s.y,s.w,s.h,rad,EPD_WHITE);
+    gfx::fillStipple(s.x+P(2),s.y+P(2),max(2,P(3)),s.h-P(4),0);
+    gfx::drawRoundFrame(s.x,s.y,s.w,s.h,rad,max(1,P(1)));
+  }
+
+  for (int dy : {P(5),P(7),s.h-P(7)}) d.drawFastHLine(s.x+P(4),s.y+dy,s.w-2*P(4),ink);
+
+  // 在读书籍顶部燕尾书签条
+  if (active) {
+    int rx=s.x+s.w-P(11), rw=max(4,P(5)), rh=P(9);
+    d.fillRect(rx,s.y+1,rw,rh,ink);
+    d.fillTriangle(rx,s.y+rh+1,rx+rw-1,s.y+rh+1,rx+rw/2,s.y+rh-P(2),selected ? EPD_BLACK : EPD_WHITE);
+  }
+
+  int limit=base-P(14);
   bool extra=false;
   if (active) {
-    gfx::textCenter(cx,baseline(base-P(24),Font::Small),"在读",Font::Small,ink);
+    gfx::textCenter(cx,baseline(base-P(22),Font::Small),"在读",Font::Small,ink);
     limit-=P(18);
   }
   if (tag.length()) {
@@ -94,7 +115,7 @@ bool drawSpine(int slot,const BookEntry &book,bool active,bool selected,bool ser
     uint32_t cp=utf8Next(title.c_str(),title.length(),i);
     if (!isSpaceCp(cp) && cp!='_') ++count;
   }
-  int first=s.y+P(26),space=limit-first;
+  int first=s.y+P(25),space=limit-first;
   Font font=(count-1)*P(20)+P(8)<=space ? Font::Ui : Font::Small;
   int step=font==Font::Ui ? P(20) : P(15);
   int cap=max(1,1+(space-gfx::lineH(font)/2)/step);
@@ -110,10 +131,12 @@ bool drawSpine(int slot,const BookEntry &book,bool active,bool selected,bool ser
     char buf[5]={};
     utf8Encode(cp,buf);
     int y=baseline(first+shown++*step,font);
-    gfx::textCenter(cx,y,buf,font,ink);
-    if (selected) gfx::textCenter(cx+1,y,buf,font,ink);
+    if (selected) gfx::textCenterBold(cx,y,buf,font,ink);
+    else gfx::textCenter(cx,y,buf,font,ink);
   }
-  gfx::textCenter(cx,baseline(base+P(15),Font::Small),progressLabel(pm),Font::Small);
+  String pl=progressLabel(pm);
+  if (selected) gfx::textCenterBold(cx,baseline(base+P(13),Font::Small),pl,Font::Small);
+  else gfx::textCenter(cx,baseline(base+P(13),Font::Small),pl,Font::Small);
   return count>cap || extra;
 }
 
@@ -164,12 +187,23 @@ class LibraryView : public View {
     if (pages>1) snprintf(status,sizeof(status),"%02d / %02d",page+1,pages);
     else if (!cardOk_) snprintf(status,sizeof(status),"未插 TF 卡");
     else snprintf(status,sizeof(status),"藏书  %02d",n);
-    ink::heading("书库",status,true);
+    ink::heading("书库",status);
     if (!n) {
       gfx::textCenter(gfx::W()/2,gfx::H()/2,"把 TXT 或 EPUB 放入 /books",Font::Small);
+      ink::footer("长按菜单返回");
       return;
     }
     const int first=page*per;
+    const int visCount=min(first+per,n)-first;
+    const int cols=gfx::W()>gfx::H() ? 8 : 4;
+    const int m=ink::margin();
+    for (int row=0; row*cols<visCount; ++row) {
+      auto sp=menu::spine(gfx::W(),gfx::H(),row*cols,0);
+      int sy=sp.y+sp.h;
+      gfx::d().fillRect(m,sy,gfx::W()-2*m,max(2,P(2)),EPD_BLACK);
+      gfx::fillStipple(m+P(2),sy+max(2,P(2)),gfx::W()-2*m-P(4),P(3),1);
+    }
+    String selectedHint="翻页选择  ·  菜单打开  ·  长按返回";
     for (int i=first;i<min(first+per,n);++i) {
       int index=order_[i];
       const auto &book=books[index];
@@ -177,11 +211,10 @@ class LibraryView : public View {
       int pm=active && bookIsOpen() && book.path==bookPath() ? bookPermille() : book.permille;
       bool extra=drawSpine(i-first,book,active,i==cursor_,series_[index],pm);
       if (i==cursor_ && extra) {
-        int room=gfx::W()-2*(P(36)+gfx::textW(status,Font::Small));
-        if (room>P(45)) gfx::textCenter(gfx::W()/2,baseline(ink::top()/2,Font::Small),
-                                       shelfTitle(book.title,room,Font::Small),Font::Small);
+        selectedHint="《"+book.title+"》  ·  菜单打开";
       }
     }
+    ink::footer(selectedHint);
   }
 
   void onKey(Key key, Press press) override {

@@ -33,11 +33,23 @@ static int drawQr(const String &text, int cx, int y, int maxPx) {
   int m = maxPx / (s_qrN + 8);
   if (m < 2) m = 2;
   int side = (s_qrN + 8) * m, x0 = cx - side / 2;
-  gfx::d().drawRect(x0, y, side, side, EPD_BLACK);  // 细边框，看得出码的范围
+  gfx::shadowCard(x0, y, side, side, max(2, P(4)), max(1, P(2)), 1);
   for (int r = 0; r < s_qrN; r++)
     for (int c = 0; c < s_qrN; c++)
       if (s_qr[r * s_qrN + c]) gfx::d().fillRect(x0 + (c + 4) * m, y + (r + 4) * m, m, m, EPD_BLACK);
   return side;
+}
+
+static void drawStatusBox(int x, int y, int w, int h, const String &msg, int sl) {
+  if (h <= sl) return;
+  gfx::shadowCard(x, y, w, h, max(3, P(4)), max(1, P(2)), max(1, P(1)));
+  gfx::d().fillRoundRect(x + P(3), y + P(4), max(2, P(2)), h - P(8), 1, EPD_BLACK);
+  auto lines = ui::wrap(msg, Font::Small, w - P(24), max(1, h / sl), true);
+  int ly = y + (h - (int)lines.size() * sl) / 2 + gfx::ascent(Font::Small) + P(2);
+  for (auto &l : lines) {
+    gfx::textCenter(x + w / 2, ly, l, Font::Small);
+    ly += sl;
+  }
 }
 
 static std::vector<String> wrap(const String &s, Font f, int maxW, int maxLines = 3) {
@@ -86,37 +98,35 @@ class WifiSetupView : public View {
     if (land) {
       // 左右两栏
       int colW = W / 2, y = th + P(8) + gfx::ascent(Font::Small);
-      gfx::textCenter(colW / 2, y, "① 用手机相机扫码连接热点", Font::Small);
-      gfx::textCenter(colW + colW / 2, y, "② 未弹出配网页时扫码", Font::Small);
-      int qy = y + P(6);
-      int qmax = min(colW - P(40), H - fh - qy - sl * 3 - P(10));
+      gfx::textCenterBold(colW / 2, y, "① 用手机相机扫码连接热点", Font::Small);
+      gfx::textCenterBold(colW + colW / 2, y, "② 未弹出配网页时扫码", Font::Small);
+      int qy = y + P(8);
+      int qmax = min(colW - P(40), H - fh - qy - sl * 3 - P(12));
       int s1 = drawQr(wifiQr, colW / 2, qy, qmax);
       int s2 = drawQr(urlQr, colW + colW / 2, qy, qmax * 3 / 4);
-      int cy = qy + max(s1, s2) + P(4) + gfx::ascent(Font::Small);
-      gfx::textCenter(colW / 2, cy, gfx::fit(cap1, Font::Small, colW - P(8)), Font::Small);
+      int cy = qy + max(s1, s2) + P(6) + gfx::ascent(Font::Small);
+      gfx::textCenter(colW / 2, cy, gfx::fit(cap1, Font::Small, colW - P(12)), Font::Small);
       gfx::textCenter(colW + colW / 2, cy, "或浏览器打开 192.168.4.1", Font::Small);
+      gfx::dottedVLine(colW, th + P(8), cy - th - P(4), max(2, P(3)));
       statusY = cy + sl;
     } else {
       // 上下排
       int y = th + P(8) + gfx::ascent(Font::Small);
-      gfx::textCenter(W / 2, y, "① 用手机相机扫码连接热点", Font::Small);
-      int s1 = drawQr(wifiQr, W / 2, y + P(6), min(W - P(120), P(190)));
-      y += P(6) + s1 + P(4) + gfx::ascent(Font::Small);
+      gfx::textCenterBold(W / 2, y, "① 用手机相机扫码连接热点", Font::Small);
+      int s1 = drawQr(wifiQr, W / 2, y + P(6), min(W - P(120), P(186)));
+      y += P(6) + s1 + P(6) + gfx::ascent(Font::Small);
       gfx::textCenter(W / 2, y, gfx::fit(cap1, Font::Small, W - 2 * ui::margin()), Font::Small);
       y += sl + P(6);
-      gfx::textCenter(W / 2, y, "② 未弹出配网页时扫码", Font::Small);
-      int s2 = drawQr(urlQr, W / 2, y + P(6), P(120));
-      y += P(6) + s2 + P(4) + gfx::ascent(Font::Small);
+      gfx::textCenterBold(W / 2, y, "② 未弹出配网页时扫码", Font::Small);
+      int s2 = drawQr(urlQr, W / 2, y + P(6), P(116));
+      y += P(6) + s2 + P(6) + gfx::ascent(Font::Small);
       gfx::textCenter(W / 2, y, "或浏览器打开 192.168.4.1", Font::Small);
       statusY = y + sl;
     }
     // 进度
     const int M = ui::margin();
-    int boxY = statusY - gfx::ascent(Font::Small) + P(4), boxH = H - fh - P(6) - boxY;
-    gfx::d().drawRect(M, boxY, W - 2 * M, boxH, EPD_BLACK);
-    auto lines = wrap(net::provMessage(), Font::Small, W - 4 * M, max(1, boxH / sl));
-    int ly = boxY + (boxH - (int)lines.size() * sl) / 2 + gfx::ascent(Font::Small) + P(2);
-    for (auto &l : lines) { gfx::textCenter(W / 2, ly, l, Font::Small); ly += sl; }
+    int boxY = statusY - gfx::ascent(Font::Small) + P(4), boxH = H - fh - P(8) - boxY;
+    drawStatusBox(M, boxY, W - 2 * M, boxH, net::provMessage(), sl);
   }
 
  private:
@@ -124,9 +134,16 @@ class WifiSetupView : public View {
     const int W = gfx::W(), H = gfx::H();
     frame("Wi-Fi 配网", "按任意键返回");
     const int maxW = W - 2 * ui::margin() - 2 * P(16);
-    int y = H / 2 - P(50);
-    gfx::textCenter(W / 2, y, "Wi-Fi 已连接");
-    gfx::textCenter(W / 2 + 1, y, "Wi-Fi 已连接");
+    int cy = H / 2 - P(44);
+    // 圆形对勾徽章
+    int r = P(16), ix = W / 2, iy = cy - P(26);
+    gfx::d().fillCircle(ix, iy, r, EPD_BLACK);
+    for (int t = -1; t <= 1; t++) {
+      gfx::d().drawLine(ix - P(7), iy + t, ix - P(2), iy + P(5) + t, EPD_WHITE);
+      gfx::d().drawLine(ix - P(2), iy + P(5) + t, ix + P(8), iy - P(5) + t, EPD_WHITE);
+    }
+    int y = cy + P(10);
+    gfx::textCenterBold(W / 2, y, "Wi-Fi 已连接");
     y += P(14) + gfx::ascent(Font::Small);
     y = ui::paragraph(W / 2, y, net::provMessage(), Font::Small, maxW, 3);
     y += P(10);
@@ -191,24 +208,18 @@ class TransferView : public View {
     if (net::transferViaAp()) {
       gfx::textCenter(W / 2, y, "② 连上后浏览器打开 " + url, Font::Small);
     } else {
-      gfx::textCenter(W / 2, y + P(4), url);
-      gfx::textCenter(W / 2 + 1, y + P(4), url);
+      gfx::textCenterBold(W / 2, y + P(4), url);
     }
     y += P(10);
-    int q = drawQr(qr, W / 2, y, min(W, H) - P(170));
-    y += q + P(4) + gfx::ascent(Font::Small);
+    int q = drawQr(qr, W / 2, y, min(W, H) - P(W > H ? 195 : 172));
+    y += q + P(6) + gfx::ascent(Font::Small);
     if (net::transferViaAp()) gfx::textCenter(W / 2, y, "热点 " + net::provApSsid() + "　密码 " + net::provApPass(), Font::Small);
     else gfx::textCenter(W / 2, y, "扫码直接打开（也可以试 inkreader.local）", Font::Small);
     y += sl;
     gfx::textCenter(W / 2, y, gfx::fit("传书、上传字库、升级固件与设置朗读", Font::Small, W - 2 * M), Font::Small);
     // 最近一件事
-    int boxY = y + P(10), boxH = H - fh - P(6) - boxY;
-    if (boxH > sl) {
-      gfx::d().drawRect(M, boxY, W - 2 * M, boxH, EPD_BLACK);
-      auto lines = wrap(net::transferMessage(), Font::Small, W - 4 * M, max(1, boxH / sl));
-      int ly = boxY + (boxH - (int)lines.size() * sl) / 2 + gfx::ascent(Font::Small) + P(2);
-      for (auto &l : lines) { gfx::textCenter(W / 2, ly, l, Font::Small); ly += sl; }
-    }
+    int boxY = y + P(10), boxH = H - fh - P(8) - boxY;
+    drawStatusBox(M, boxY, W - 2 * M, boxH, net::transferMessage(), sl);
   }
 
  private:

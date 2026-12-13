@@ -38,6 +38,7 @@ void ListView::draw() {
     ink::row(ink::top()+(i-page*vis)*rh+rh/2,rh,r.label,value,i==cursor_);
   }
   if (n == 0) gfx::textCenter(W / 2, ink::top() + rh, "（空）");
+  ink::footer(n ? "翻页选择  ·  菜单确认  ·  长按返回" : "长按菜单返回");
 }
 
 void ListView::onKey(Key k, Press p) {
@@ -138,4 +139,5 @@ void MenuView::draw() {
     const auto &item=items_[first+i];
     ink::row(ink::top()+i*rh+rh/2,rh,item.label,item.value,first+i==cursor_,item.icon);
   }
+  ink::footer("翻页选择  ·  菜单确认  ·  长按返回");
 }

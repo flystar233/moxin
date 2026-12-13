@@ -284,7 +284,7 @@ void ReaderView::draw() {
   String head = ci >= 0 ? bookChapterTitle(ci) : bookTitle();
   int hb = g.headH - gfx::px(7);
   gfx::text(g.mx, hb, gfx::fit(head, Font::Small, W - 2 * g.mx), Font::Small);
-  gfx::hline(g.mx, g.headH - 2, W - 2 * g.mx);
+  gfx::dottedHLine(g.mx, g.headH - 2, W - 2 * g.mx, max(2, gfx::px(2)));
 
   // 正文
   static TextLine lines[64];
@@ -327,7 +327,17 @@ void ReaderView::draw() {
     }
   }
 
-  // 页脚：本章第几页 …… 全书进度 …… 时间 电量。没认出章节的书显示全书页码
+  // 页脚：进度细线 + 本章第几页 …… 全书进度 …… 时间 电量
+  const int footH = gfx::lineH(Font::Small) + gfx::px(8);
+  const int fy = H - footH - gfx::px(2);
+  const int trackW = W - 2 * g.mx;
+  const int pm = bookPermille();
+  gfx::dottedHLine(g.mx, fy, trackW, max(2, gfx::px(2)));
+  if (pm > 0) {
+    int pw = max(2, trackW * pm / 1000);
+    gfx::d().fillRect(g.mx, fy, pw, max(2, gfx::px(1)), EPD_BLACK);
+    if (pm < 1000) gfx::d().fillCircle(g.mx + pw, fy + max(1, gfx::px(1)) / 2, max(2, gfx::px(1)), EPD_BLACK);
+  }
   int fb = H - gfx::px(7);
   if (ci >= 0) {
     const auto &ch = bookChapters();
@@ -339,17 +349,19 @@ void ReaderView::draw() {
   }
   gfx::text(g.mx, fb, buf, Font::Small);
   if (app::sleepBadge()) {
-    gfx::textCenter(W / 2, fb, "休眠中，按键继续", Font::Small);
+    String s = "休眠中 · 按键继续";
+    int sw = gfx::textW(s, Font::Small) + gfx::px(8);
+    gfx::badge(W / 2 - sw / 2, fb, s, Font::Small, true);
   } else if (tts::active()) {
-    // 朗读时中间显示进度 + 状态（暂停了也看得见）
-    snprintf(buf, sizeof(buf), "%d.%d%%", bookPermille() / 10, bookPermille() % 10);
-    gfx::textCenter(W / 2, fb, String(buf) + "  " + tts::statusText(), Font::Small);
+    snprintf(buf, sizeof(buf), "%d.%d%% · %s", pm / 10, pm % 10, tts::statusText());
+    gfx::textCenter(W / 2, fb, buf, Font::Small);
   } else {
-    snprintf(buf, sizeof(buf), "%d.%d%%", bookPermille() / 10, bookPermille() % 10);
+    snprintf(buf, sizeof(buf), "%d.%d%%", pm / 10, pm % 10);
     gfx::textCenter(W / 2, fb, buf, Font::Small);
   }
   const int bw = gfx::px(20), bh = gfx::px(10);
-  gfx::battery(W - g.mx - bw - 2, fb - bh + 1, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
+  int by = fb - gfx::ascent(Font::Small) / 2 - bh / 2;
+  gfx::battery(W - g.mx - bw - 2, by, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
   if (s.timeOk) snprintf(buf, sizeof(buf), "%02d:%02d", s.now.hour, s.now.minute);
   else strcpy(buf, "--:--");
   gfx::textRight(W - g.mx - bw - gfx::px(8), fb, buf, Font::Small);

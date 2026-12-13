@@ -6,23 +6,30 @@ namespace ui {
 
 static int P(int v) { return gfx::px(v); }
 
-int margin() { return P(10); }
+int margin() { return P(gfx::W() > gfx::H() ? 22 : 16); }
 int pad() { return P(8); }
-int titleH() { return gfx::lineH(Font::Ui) + P(14); }
-int footH() { return gfx::lineH(Font::Small) + P(10); }
-int bodyTop() { return titleH() + 2; }
+int titleH() { return gfx::lineH(Font::Ui) + P(18); }
+int footH() { return gfx::lineH(Font::Small) + P(12); }
+int bodyTop() { return titleH() + P(2); }
 int bodyBottom() { return gfx::H() - footH(); }
 
 void frame(const String &title, const String &hint, const String &right) {
   const int W = gfx::W(), H = gfx::H(), M = margin(), th = titleH();
-  const int base = th - P(10);
-  int rw = right.length() ? gfx::textW(right, Font::Small) + P(8) : 0;
-  gfx::text(M, base, gfx::fit(title, Font::Ui, W - 2 * M - rw), Font::Ui);
-  if (rw) gfx::textRight(W - M, base, right, Font::Small);
-  gfx::d().fillRect(M, th - P(3), W - 2 * M, P(2), EPD_BLACK);
+  const int base = (th - P(4)) / 2 + gfx::ascent(Font::Ui) - gfx::lineH(Font::Ui) / 2;
+  int rw = right.length() ? gfx::textW(right, Font::Small) + P(12) : 0;
+  gfx::d().fillRoundRect(M, base - gfx::ascent(Font::Ui) + P(2), max(2, P(2)), gfx::ascent(Font::Ui) - P(1), 1, EPD_BLACK);
+  int tx = M + P(7);
+  gfx::textBold(tx, base, gfx::fit(title, Font::Ui, W - M - tx - rw), Font::Ui);
+  if (right.length()) {
+    int sBase = (th - P(4)) / 2 + gfx::ascent(Font::Small) - gfx::lineH(Font::Small) / 2;
+    gfx::textRight(W - M, sBase, right, Font::Small);
+  }
+  gfx::d().fillRect(M, th - P(4), W - 2 * M, max(2, P(1)), EPD_BLACK);
+  gfx::dottedHLine(M, th - 1, W - 2 * M, max(2, P(2)));
   if (hint.length()) {
-    gfx::hline(M, H - footH(), W - 2 * M);
-    gfx::textCenter(W / 2, H - P(6), gfx::fit(hint, Font::Small, W - 2 * M), Font::Small);
+    gfx::dottedHLine(M, H - footH(), W - 2 * M, max(2, P(2)));
+    int fBase = H - footH() / 2 + gfx::ascent(Font::Small) - gfx::lineH(Font::Small) / 2;
+    gfx::textCenter(W / 2, fBase, gfx::fit(hint, Font::Small, W - 2 * M), Font::Small);
   }
 }
 
@@ -161,44 +168,54 @@ BoxRect box(const String &title, const String &body, const String &hint, int cho
   for (auto &l : b) tw = max(tw, gfx::textW(l, Font::Small));
   if (h.length()) tw = max(tw, gfx::textW(h, Font::Small));
   const int lu = gfx::lineH(Font::Ui), ls = gfx::lineH(Font::Small);
-  const int gapU = P(5), gapS = P(4), gapTB = P(6), gapH = P(8), padV = P(15);
+  const int gapU = P(5), gapS = P(4), gapTB = P(10), gapH = P(10), padV = P(16);
   const int nt = t.size(), nb = b.size();
   // 内容高度：标题几行、正文几行、提示一行，中间各留一点空
   int content = 0;
   if (nt) content += nt * lu + (nt - 1) * gapU;
   if (nb) content += (nt ? gapTB : 0) + nb * ls + (nb - 1) * gapS;
-  const int buttonH = lu + P(10), buttonW = max(P(62), gfx::textW("确认", Font::Ui) + P(12));
+  const int buttonH = lu + P(10), buttonW = max(P(68), gfx::textW("确认", Font::Ui) + P(18));
   if (choice >= 0) {
     content += gapH + buttonH;
-    tw = max(tw, 2 * buttonW + gapH);
+    tw = max(tw, 2 * buttonW + P(12));
   }
   if (h.length()) content += (nt || nb ? gapH : 0) + ls;
   BoxRect r;
-  r.w = constrain(tw + P(48), P(160), W - 2 * margin());
+  r.w = constrain(tw + P(52), P(170), W - 2 * margin());
   r.h = content + 2 * padV;
   r.x = (W - r.w) / 2;
   r.y = (H - r.h) / 2;
-  gfx::d().fillRect(r.x, r.y, r.w, r.h, EPD_WHITE);
-  gfx::d().drawRect(r.x, r.y, r.w, r.h, EPD_BLACK);
-  gfx::d().drawRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, EPD_BLACK);
+  const int rad = max(3, P(6));
+  gfx::shadowCard(r.x, r.y, r.w, r.h, rad, max(2, P(3)), max(1, P(1)));
+  // 卡片内细边线与顶部装饰线
+  gfx::d().drawRoundRect(r.x + P(2), r.y + P(2), r.w - 2 * P(2), r.h - 2 * P(2), max(2, rad - P(2)), EPD_BLACK);
   int top = r.y + padV;  // 下一行字的顶
   for (int k = 0; k < nt; k++) {
-    gfx::textCenter(W / 2, top + gfx::ascent(Font::Ui), t[k], Font::Ui);
+    gfx::textCenterBold(W / 2, top + gfx::ascent(Font::Ui), t[k], Font::Ui);
     top += lu + (k + 1 < nt ? gapU : 0);
   }
-  if (nb && nt) top += gapTB;
+  if (nb && nt) {
+    gfx::dottedHLine(r.x + P(18), top + gapTB / 2, r.w - 2 * P(18), max(2, P(2)));
+    top += gapTB;
+  }
   for (int k = 0; k < nb; k++) {
     gfx::textCenter(W / 2, top + gfx::ascent(Font::Small), b[k], Font::Small);
     top += ls + (k + 1 < nb ? gapS : 0);
   }
   if (choice >= 0) {
     top += gapH;
+    const int btnGap = P(12);
+    const int br = max(2, P(4));
     for (int i = 0; i < 2; ++i) {
-      int x = W / 2 + (i ? gapH / 2 : -gapH / 2 - buttonW);
-      if (i == choice) gfx::d().fillRect(x, top, buttonW, buttonH, EPD_BLACK);
-      else gfx::d().drawRect(x, top, buttonW, buttonH, EPD_BLACK);
-      gfx::textCenter(x + buttonW / 2, top + (buttonH - lu) / 2 + gfx::ascent(Font::Ui),
-                      i ? "确认" : "取消", Font::Ui, i == choice ? EPD_WHITE : EPD_BLACK);
+      int x = W / 2 + (i ? btnGap / 2 : -btnGap / 2 - buttonW);
+      if (i == choice) gfx::d().fillRoundRect(x, top, buttonW, buttonH, br, EPD_BLACK);
+      else {
+        gfx::d().fillRoundRect(x, top, buttonW, buttonH, br, EPD_WHITE);
+        gfx::drawRoundFrame(x, top, buttonW, buttonH, br, max(1, P(1)), EPD_BLACK);
+      }
+      int ty = top + (buttonH - lu) / 2 + gfx::ascent(Font::Ui);
+      if (i == choice) gfx::textCenterBold(x + buttonW / 2, ty, i ? "确认" : "取消", Font::Ui, EPD_WHITE);
+      else gfx::textCenter(x + buttonW / 2, ty, i ? "确认" : "取消", Font::Ui, EPD_BLACK);
     }
     top += buttonH;
   }
