@@ -485,8 +485,8 @@ class TimeSettings : public MenuView {
       else app::toast("暂无校时记录", "可选择「现在联网对时」");
     });
     if (!s.deepSleepMin) return;  // 关闭深睡后，桌面不会定时唤醒刷新。
-    const Labels modes{"标准", "节能", "夜间"};
-    const Labels notes{"每分钟","每 5 分钟","夜间每 30 分钟"};
+    const Labels modes{"标准", "快速", "夜间"};
+    const Labels notes{"每 10 分钟","每 5 分钟","夜间每 30 分钟"};
     int mode = s.deskMode < 3 ? s.deskMode : 0;
     add("休眠时钟刷新", modes[mode], [this, modes, notes, mode] {
       choose("休眠时钟刷新", modes, mode, [](int i) { settings().deskMode = i; settingsSave(); }, notes);

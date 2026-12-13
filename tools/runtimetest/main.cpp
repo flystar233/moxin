@@ -36,15 +36,29 @@ int main() {
   CHECK(!cutoff(low,true)); // 关机中再次采样不能重入
   CHECK(!cutoff(low,false) && low==0);
   CHECK(!cutoff(low,true) && !cutoff(low,false) && !cutoff(low,true));
-  CHECK(interval(0,23,7,0,true)==1);
+  // 标准档持续深睡 8 小时：每个十分钟刻度只醒一次，环境随时钟一起刷新。
+  int ticks=0, samples=0;
+  for (int sec=1; sec<=8*3600;) {
+    const int step=interval(0,23,7,sec/3600,true);
+    const int delay=wakeSeconds(step,sec/60%60,sec%60);
+    if (delay <= 0) break;
+    sec+=delay;
+    ++ticks;
+    if (sampleDue(step,delay/60)) ++samples;
+  }
+  CHECK(ticks==48 && samples==48);
+  const int standard=interval(0,23,7,14,true);
+  CHECK(wakeSeconds(standard,20,1)==600);
+  CHECK(wakeSeconds(standard,58,35)==86);
+  CHECK(sampleDue(standard,2)); // 首次对齐整十分钟，也要更新环境
   CHECK(interval(1,23,7,14,true)==5);
   CHECK(interval(2,23,7,23,true)==30);
   CHECK(interval(2,23,7,6,true)==30);
-  CHECK(interval(2,23,7,7,true)==1);
+  CHECK(interval(2,23,7,7,true)==10);
   CHECK(interval(2,10,12,11,true)==30);
-  CHECK(interval(2,23,7,3,false)==1);
+  CHECK(interval(2,23,7,3,false)==10);
   CHECK(wakeSeconds(5,58,35)==86 && wakeSeconds(30,30,0)==1801);
-  CHECK(sampleDue(1,4)==false && sampleDue(1,5) && sampleDue(5,15) && sampleDue(30,30));
+  CHECK(sampleDue(5,15) && sampleDue(30,30));
   CHECK(!sampleDue(5,10));
   Progress pending;
   CHECK(!pending.due(30000));

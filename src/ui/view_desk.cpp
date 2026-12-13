@@ -43,14 +43,21 @@ static int P(int v) { return gfx::px(v); }  // 按 400×300 定的尺寸，800×
 // 桌面右栏环境传感器的极简微图标（10×10 逻辑像素基准）
 static void sensorIcon(int cx, int cy, int kind) {
   auto &d = gfx::d();
-  int r = max(2, P(4));
   if (kind == 0) {
-    // 二氧化碳 / 空气：三个错落圆点
-    int dr = max(1, P(1));
-    d.fillCircle(cx - P(3), cy + P(1), dr, EPD_BLACK);
-    d.fillCircle(cx + P(2), cy - P(2), dr, EPD_BLACK);
-    d.fillCircle(cx + P(3), cy + P(3), dr, EPD_BLACK);
-    d.drawCircle(cx, cy, r + P(1), EPD_BLACK);
+    // 三道气流。两种屏幕分别按原生像素绘制，保留弧线之间的白缝。
+    static const uint8_t wind16[] PROGMEM = {
+      0x03, 0x80, 0x07, 0xc0, 0x04, 0xc0, 0x00, 0xce,
+      0x3f, 0x9f, 0x3f, 0x13, 0x00, 0x03, 0xff, 0xfe,
+      0xff, 0xfc, 0x00, 0x00, 0x1f, 0xc0, 0x1f, 0xe0,
+      0x00, 0x60, 0x02, 0x60, 0x03, 0xe0, 0x01, 0xc0,
+    };
+    static const uint8_t wind10[] PROGMEM = {
+      0x18, 0x00, 0x24, 0x00, 0x05, 0x80, 0x7a, 0x40,
+      0x00, 0x40, 0xff, 0x80, 0x00, 0x00, 0x3c, 0x00,
+      0x0a, 0x00, 0x04, 0x00,
+    };
+    if (P(10) >= 16) d.drawBitmap(cx - 8, cy - 8, wind16, 16, 16, EPD_BLACK);
+    else d.drawBitmap(cx - 5, cy - 5, wind10, 10, 10, EPD_BLACK);
   } else if (kind == 1) {
     // 温度计
     int br = max(2, P(2));
@@ -130,7 +137,7 @@ void DeskView::draw() {
   }
 
   if (s.clockStep > 1) {
-    String note = s.clockStep == 30 ? "夜间 · 每 30 分钟更新" : "节能 · 每 5 分钟更新";
+    String note = String("深睡中 · 每 ") + int(s.clockStep) + " 分钟更新";
     int nw = gfx::textW(note, Font::Small) + P(8);
     int cx = col ? (M + leftR) / 2 : W / 2;
     gfx::badge(cx - nw / 2, bot - P(5), note, Font::Small, false);

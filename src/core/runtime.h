@@ -12,7 +12,7 @@ inline bool cutoff(uint8_t &count, bool low) {
 inline int interval(int mode, int start, int end, int hour, bool trusted) {
   if (mode == 1) return 5;
   bool night = start < end ? hour >= start && hour < end : start != end && (hour >= start || hour < end);
-  return mode == 2 && trusted && night ? 30 : 1;
+  return mode == 2 && trusted && night ? 30 : 10;
 }
 
 inline uint32_t wakeSeconds(int step, int minute, int second) {
@@ -20,7 +20,8 @@ inline uint32_t wakeSeconds(int step, int minute, int second) {
 }
 
 inline bool sampleDue(int step, int elapsedMinutes) {
-  return elapsedMinutes >= (step == 30 ? 30 : step == 5 ? 15 : 5);
+  // 标准和夜间档随时钟一起采样。只有 5 分钟档复用读数，约 15 分钟测一次。
+  return step != 5 || elapsedMinutes >= 15;
 }
 
 struct Progress {

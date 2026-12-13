@@ -36,5 +36,5 @@ struct Climate {
 bool co2Present();
 bool co2Begin();
 // 非阻塞：start 触发一次单次测量，约 500ms 后 poll 读回；读完让传感器睡
-void co2Start();
+bool co2Start();                   // 必要时先识别传感器，返回是否有测量在进行
 bool co2Poll(Climate &c);           // 测量好了返回 true

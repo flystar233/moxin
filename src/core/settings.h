@@ -27,7 +27,7 @@ struct Settings {
   bool autoTime;          // 每天自动联网对时一次
   bool lightSleep;        // 空闲浅睡（调试时可关）
   uint8_t deepSleepMin;   // 多少分钟没操作就深睡，0 = 不深睡
-  uint8_t deskMode;      // 电池深睡：0 标准，1 节能，2 夜间
+  uint8_t deskMode;      // 电池深睡：0 标准，1 快速（原节能档），2 夜间
   uint8_t nightStart, nightEnd;
   // 姿态校准
   bool calibrated;

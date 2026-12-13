@@ -229,17 +229,15 @@ void refreshSensors(bool force) {
     bool low = !s_sys.usb && s_sys.bat.ok && s_sys.bat.mv > 2500 && s_sys.bat.mv < BAT_CUTOFF_MV;
     if (!s_shuttingDown && runtime::cutoff(r_res.lowBat, low)) shutdown("电量低，请充电");
   }
-  if (s_deferredCo2 && (s_co2Now || now - s_co2At >= CO2_POLL_MS)) {
-    co2Begin();
-    s_deferredCo2 = false;
-  }
   if (!s_deferredCo2) s_sys.co2Present = co2Present();
   // CO2 只在桌面模式测（拿在手里会被呼气和体温影响）
-  if (s_sys.co2Present && !rootIsReader() && !s_co2Pending && (s_co2Now || now - s_co2At >= CO2_POLL_MS)) {
+  if ((s_deferredCo2 || s_sys.co2Present) && !rootIsReader() && !s_co2Pending &&
+      (s_co2Now || now - s_co2At >= CO2_POLL_MS)) {
     s_co2At = now;
     s_co2Now = false;
-    co2Start();
-    s_co2Pending = true;
+    s_co2Pending = co2Start();
+    s_deferredCo2 = false;
+    s_sys.co2Present = co2Present();
   }
   Climate c;
   if (co2Poll(c)) {

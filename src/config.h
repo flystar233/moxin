@@ -3,7 +3,7 @@
 // 用户能在菜单里改的设置（字号、行距、休眠时间……）不在这里，见 core/settings.h，这里只是它们的默认值。
 
 #define FW_NAME    "墨水屏阅读器"
-#define FW_VERSION "0.5.8"
+#define FW_VERSION "0.5.10"
 
 // 菜单"系统设置 → 设备与维护 → 检查新版本"去这个地址取版本信息，必须是 HTTPS。文件格式见 net/update.h，用 tools/release.py 生成
 #define OTA_URL    "https://inkreader-1317504240.cos.ap-guangzhou.myqcloud.com/inkreader/version.json"
@@ -121,7 +121,7 @@
 #define TAP_WAIT_AFTER_SHOCK_MS 800  // 被敲醒后等第二下的时间
 #define CPU_MHZ             80     // 不联网时 80MHz 够用，比 240MHz 省一半多
 // 深睡：用电池时这么多分钟没有操作就深睡（设置里可改，0 = 不深睡）。
-// 阅读界面深睡后按键叫醒，从卡上重读书接着翻；桌面界面每分钟醒一次更新时钟。
+// 阅读界面深睡后按键叫醒，从卡上重读书接着翻。桌面标准档每 10 分钟唤醒更新时钟和环境。
 #define DEEP_SLEEP_MIN_DEFAULT 10
 
 // ---------------- 电池（用 U10 的 VCELL，不用 SOC：电池模型没写入前 SOC 不准） ----------------

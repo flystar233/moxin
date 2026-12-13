@@ -45,21 +45,32 @@ static bool co2ReadWords(uint16_t *w, int n) {
 
 bool co2Present() { return s_co2; }
 
+static bool identifyAwake() {
+  uint16_t w[6];
+  return co2Cmd(0x365B) && (delay(2), co2ReadWords(w, 6)) && (((uint32_t)w[0] << 16 | w[1]) == 0x0901018A);
+}
+
 bool co2Begin() {
   co2Wake();
-  uint16_t w[6];
-  s_co2 = co2Cmd(0x365B) && (delay(2), co2ReadWords(w, 6)) && (((uint32_t)w[0] << 16 | w[1]) == 0x0901018A);
+  s_co2 = identifyAwake();
   if (s_co2) co2Cmd(0x3650);  // 睡
   return s_co2;
 }
 
-void co2Start() {
-  if (!s_co2 || s_co2Busy) return;
+bool co2Start() {
+  if (s_co2Busy) return true;
   co2Wake();
-  if (co2Cmd(0x219D)) {  // 单次测量，约 500ms
-    s_co2Busy = true;
-    s_co2StartAt = millis();
+  // 桌面定时唤醒跳过了 co2Begin。识别和单次测量之间不能先睡再立即唤醒。
+  if (!s_co2) s_co2 = identifyAwake();
+  if (!s_co2) return false;
+  if (!co2Cmd(0x219D)) {
+    co2Cmd(0x3650);
+    Serial.println("[环境] 单次测量启动失败");
+    return false;
   }
+  s_co2Busy = true;
+  s_co2StartAt = millis();
+  return true;
 }
 
 bool co2Poll(Climate &c) {
