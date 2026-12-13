@@ -209,9 +209,9 @@ class ReaderView : public View {
   uint32_t idleMs() const override { return IDLE_READ_MS; }
   int fullEvery() const override { return settings().fullEvery; }
   void onShow() override { reader::ensureLayout(); }
-  void onTap() override {
-    if (tts::active()) tts::togglePause();  // 朗读时双击后背 = 暂停 / 继续
-    else reader::turn(+1);
+  void onTap(runtime::TapAction action) override {
+    if (action == runtime::TapAction::TogglePause) tts::togglePause();
+    else if (action == runtime::TapAction::TurnPage) reader::turn(+1);
   }
   void draw() override;
   void onKey(Key k, Press p) override;
@@ -224,11 +224,11 @@ View *newReaderView() { return new ReaderView(); }
 
 void ReaderView::onKey(Key k, Press p) {
   // 正在朗读：短按上一页/下一页 = 上一句/下一句，长按 = 上一章/下一章（接着念）；
-  // 菜单键 = 菜单，长按菜单键 = 停止朗读
+  // 播放和暂停时都用短按切换，长按打开阅读菜单。
   if (tts::active()) {
     if (k == Key::Menu) {
-      if (p == Press::Short) app::push(newReaderMenu());
-      else if (p == Press::Long) tts::stop();
+      if (p == Press::Short) tts::togglePause();
+      else if (p == Press::Long) app::push(newReaderMenu());
       return;
     }
     if (p == Press::Repeat) return;  // 一直按着不要连续跳句，每次都要重新请求

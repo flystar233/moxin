@@ -11,7 +11,7 @@ enum EvType : uint8_t {
   EV_KEY_REPEAT,   // a = 物理键，长按后每 KEY_REPEAT_MS 发一次（只有上一页、下一页）
   EV_POWER_SHORT,  // 电源键短按
   EV_POWER_LONG,   // 电源键长按 3 秒
-  EV_TAP2,         // 后背双击
+  EV_TAP2,         // a = 双击时的 runtime::TapAction
   EV_POSE,         // a = 新姿态
 };
 

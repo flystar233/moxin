@@ -31,6 +31,13 @@ struct Source : TextReader {
 
 int main() {
   using namespace runtime;
+  // 朗读中（包括暂停）只认朗读开关，关闭时不能退回到翻页。
+  for (int turn = 0; turn <= 1; ++turn) {
+    for (int pause = 0; pause <= 1; ++pause) {
+      CHECK(tapAction(false, turn, pause) == (turn ? TapAction::TurnPage : TapAction::None));
+      CHECK(tapAction(true, turn, pause) == (pause ? TapAction::TogglePause : TapAction::None));
+    }
+  }
   uint8_t low=0;
   CHECK(!cutoff(low,true) && cutoff(low,true));
   CHECK(!cutoff(low,true)); // 关机中再次采样不能重入

@@ -3,7 +3,7 @@
 // 用户能在菜单里改的设置（字号、行距、休眠时间……）不在这里，见 core/settings.h，这里只是它们的默认值。
 
 #define FW_NAME    "墨水屏阅读器"
-#define FW_VERSION "0.5.10"
+#define FW_VERSION "0.5.12"
 
 // 菜单"系统设置 → 设备与维护 → 检查新版本"去这个地址取版本信息，必须是 HTTPS。文件格式见 net/update.h，用 tools/release.py 生成
 #define OTA_URL    "https://inkreader-1317504240.cos.ap-guangzhou.myqcloud.com/inkreader/version.json"

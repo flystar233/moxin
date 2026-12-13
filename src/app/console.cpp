@@ -74,6 +74,7 @@ static void printSettings() {
   Serial.printf("字体 %s %d | 行距 %s | 边距 %s | 每 %d 页全刷 | 敲击 %s %.2fg | 局刷 %u/%u\n",
                 s.fontFamily.length() ? s.fontFamily.c_str() : "（系统）", s.fontSize, lineSpacingName(s.lineSpacing),
                 marginName(s.margin), s.fullEvery, s.tapTurn ? "开" : "关", s.tapThr, s.pfBlack, s.pfWhite);
+  Serial.printf("双击暂停/继续 %s\n", s.ttsTapPause ? "开" : "关");
   Serial.printf("桌面休眠 %s，夜间 %02u:00 ~ %02u:00\n", s.deskMode == 2 ? "夜间" : s.deskMode == 1 ? "快速" : "标准", s.nightStart, s.nightEnd);
   Serial.printf("横放切桌面 %s | 浅睡 %s | 深睡 %d 分钟 | 姿态 %s\n", s.autoDesk ? "开" : "关", s.lightSleep ? "开" : "关",
                 s.deepSleepMin, s.calibrated ? "已校准" : "默认");

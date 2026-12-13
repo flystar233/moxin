@@ -2,6 +2,13 @@
 #include <stdint.h>
 
 namespace runtime {
+enum class TapAction : uint8_t { None, TurnPage, TogglePause };
+
+inline TapAction tapAction(bool ttsActive, bool tapTurn, bool ttsTapPause) {
+  if (ttsActive) return ttsTapPause ? TapAction::TogglePause : TapAction::None;
+  return tapTurn ? TapAction::TurnPage : TapAction::None;
+}
+
 // 第 2 次低电压时只触发一次，计数跨深睡保留。
 inline bool cutoff(uint8_t &count, bool low) {
   if (!low) count = 0;

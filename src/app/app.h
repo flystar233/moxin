@@ -9,6 +9,7 @@
 #include "board/power.h"
 #include "board/sensors.h"
 #include "config.h"
+#include "core/runtime.h"
 
 enum class Key : uint8_t { Menu, Prev, Next };
 enum class Press : uint8_t { Short, Long, Repeat };
@@ -21,7 +22,7 @@ class View {
   virtual const char *name() const = 0;
   virtual void draw() = 0;
   virtual void onKey(Key k, Press p) { (void)k; (void)p; }
-  virtual void onTap() {}
+  virtual void onTap(runtime::TapAction) {}
   virtual void onTick() {}            // 在栈顶时每轮主循环调一次
   virtual void onShow() {}            // 成为栈顶（刚压进来，或上面的界面关掉了）
   virtual bool isRoot() const { return false; }

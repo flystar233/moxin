@@ -4,7 +4,6 @@
 #include "core/ota.h"
 #include "core/settings.h"
 #include "gfx.h"
-#include "input/motion.h"
 #include "list_view.h"
 #include "menu_logic.h"
 #include "net/update.h"
@@ -226,10 +225,7 @@ class ReadingSettings : public MenuView {
       for (int x : steps) labels.push_back("每 " + String(x) + " 页");
       choose("全刷间隔", labels, indexOf(steps,v), [steps](int i) { settings().fullEvery = steps[i]; settingsSave(); });
     });
-    add("双击背面翻页", onOff(s.tapTurn), [] {
-      toggle(settings().tapTurn);
-      motionTapEnable(settings().tapTurn);
-    });
+    add("双击背面翻页", onOff(s.tapTurn), [] { toggle(settings().tapTurn); });
   }
 };
 View *newReadingSettings() { return new ReadingSettings(); }
@@ -304,6 +300,7 @@ class VoiceSettings : public MenuView {
       if (!tts::say("你好，这是朗读试听。愿你享受每一段阅读时光。")) app::toast("试听失败", tts::lastError());
     });
     add("自动翻页", onOff(s.ttsAutoPage), [] { toggle(settings().ttsAutoPage); });
+    add("双击暂停/继续", onOff(s.ttsTapPause), [] { toggle(settings().ttsTapPause); });
     add("朗读服务", modelName(s.ttsModel), [this] {
       Labels models, hints;
       int active = -1;

@@ -20,8 +20,8 @@ static volatile float s_gT = 0, s_gK = 0, s_gN = 0;
 static constexpr float ACC_LSB_PER_G = 8192.0f;  // ±4g
 static int s_shockThreshold = 0;
 
-static volatile bool s_tapOn = true;
-static volatile bool s_readingUi = false;  // 现在是阅读界面（由主循环告诉）
+using runtime::TapAction;
+static volatile TapAction s_tapAction = TapAction::None;
 static volatile bool s_tapDbg = false;
 static volatile float s_tapThr = TAP_THR_DEFAULT;
 
@@ -81,9 +81,16 @@ static void tapStep(float n, uint32_t now) {
   bool ringing = now - ts.lastOnset < TAP_RING_MS;
   if (!ringing) ts.base += 0.02f * d;  // 余振期间不更新基线
 
+  // 切换界面或朗读状态后，不把前一次敲击拼成新动作。
+  static TapAction previous = TapAction::None;
+  const TapAction action = s_tapAction;
+  if (action != previous) {
+    ts.haveFirst = false;
+    previous = action;
+  }
   // 按键前后的震动不算敲击
   uint32_t keyAt = g_lastKeyActivity;
-  if (keyAt && now - keyAt < TAP_IGNORE_AFTER_KEY_MS) {
+  if (action == TapAction::None || (keyAt && now - keyAt < TAP_IGNORE_AFTER_KEY_MS)) {
     ts.haveFirst = false;
     ts.prevAd = ad;
     return;
@@ -113,13 +120,12 @@ static void tapStep(float n, uint32_t now) {
     // 平放（手托着或放桌上）也认双击，至少一下要够重，免得碰一下桌子就翻页。
     bool strongOk = !s_flat || fmaxf(ts.firstAd, ad) >= TAP_FLAT_MIN_G;  // 至少有一下够重
     // 看界面而不是看姿态：平放在桌上、或者关了"横放自动切桌面"躺着看时，姿态不是"竖拿"，也要能敲
-    bool poseOk = s_readingUi && now - s_poseAt >= TAP_AFTER_POSE_MS;
-    const char *why = !s_tapOn ? "（敲击翻页已关，忽略）"
-                    : !poseOk  ? "（不在阅读界面或刚换姿态，忽略）"
+    bool poseOk = now - s_poseAt >= TAP_AFTER_POSE_MS;
+    const char *why = !poseOk ? "（刚换姿态，忽略）"
                     : !strongOk ? "（平放时敲得太轻，忽略）"
-                                : " → 翻页";
+                    : action == TapAction::TogglePause ? " → 暂停/继续" : " → 翻页";
     if (s_tapDbg) Serial.printf("[敲击] 双击（间隔 %lums）%s%s\n", (unsigned long)gap, s_flat ? "［平放］" : "", why);
-    if (s_tapOn && poseOk && strongOk) postEvent(EV_TAP2);
+    if (poseOk && strongOk) postEvent(EV_TAP2, static_cast<uint8_t>(action));
   } else if (!ts.haveFirst || gap > TAP_GAP_MAX_MS) {
     ts.haveFirst = true;
     ts.firstTapAt = now;
@@ -285,9 +291,7 @@ uint8_t motionPose() { return s_pose; }
 bool motionFlat() { return s_flat; }
 uint32_t motionPoseChangedAt() { return s_poseAt; }
 void motionGravity(float &t, float &k, float &n) { t = s_gT; k = s_gK; n = s_gN; }
-void motionTapEnable(bool on) { s_tapOn = on; }
-void motionSetReadingUi(bool on) { s_readingUi = on; }
-bool motionTapEnabled() { return s_tapOn; }
+void motionSetTapAction(TapAction action) { s_tapAction = action; }
 void motionTapDebug(bool on) { s_tapDbg = on; }
 void motionSetTapThr(float g) { s_tapThr = g; }
 float motionTapThr() { return s_tapThr; }

@@ -285,7 +285,15 @@ static void onPose(uint8_t p) {
 // ---------------------------------------------------------------------
 // 事件
 // ---------------------------------------------------------------------
+static runtime::TapAction readerTapAction() {
+  if (!rootIsReader() || !top() || !top()->isRoot()) return runtime::TapAction::None;
+  const auto &s = settings();
+  return runtime::tapAction(tts::active(), s.tapTurn, s.ttsTapPause);
+}
+
 static void handle(const Event &e) {
+  // 刷屏期间朗读可能已结束，丢弃排队的旧动作。
+  if (e.type == EV_TAP2 && (!e.a || e.a != static_cast<uint8_t>(readerTapAction()))) return;
   markActivity();
   if (r_res.regime && s_sys.clockStep > 1) invalidate();
   s_sys.clockStep = 0;
@@ -308,7 +316,7 @@ static void handle(const Event &e) {
       invalidate(Refresh::Clean);
       break;
     case EV_POWER_LONG: shutdown(); break;
-    case EV_TAP2: Serial.println("[敲击] 双击"); t->onTap(); break;
+    case EV_TAP2: Serial.println("[敲击] 双击"); t->onTap(static_cast<runtime::TapAction>(e.a)); break;
     case EV_POSE: onPose(e.a); break;
   }
 }
@@ -491,7 +499,6 @@ static void maybeSleep() {
 void applySettings(bool initialPose) {
   Settings &s = settings();
   if (s.calibrated) motionSetAxes(s.axTop, s.sgTop, s.axKey, s.sgKey, initialPose);
-  motionTapEnable(s.tapTurn);
   motionSetTapThr(s.tapThr);
   gfx::d().setPartialFrames(s.pfBlack, s.pfWhite);
 }
@@ -596,7 +603,7 @@ void loop() {
   }
   consolePoll();
   retryMotion();
-  motionSetReadingUi(rootIsReader());
+  motionSetTapAction(readerTapAction());
   autoTime();
   Event e;
   while (xQueueReceive(g_events, &e, 0) == pdTRUE) handle(e);

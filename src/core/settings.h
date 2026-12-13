@@ -21,6 +21,7 @@ struct Settings {
   uint8_t ttsVolume;      // 音量 %
   float ttsSpeed;         // 语速倍率（0.5～2.0）
   bool ttsAutoPage;       // 朗读时自动翻页跟着
+  bool ttsTapPause;       // 朗读时双击背面暂停或继续
   // 系统
   bool autoDesk;          // 横放时自动切到桌面模式（躺着看书时可以关掉）
   bool wifiOn;            // Wi-Fi 总开关：关了就不自动对时，配网、无线传输也不能用

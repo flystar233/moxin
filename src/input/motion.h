@@ -1,6 +1,7 @@
 #pragma once
 // 加速度计 U8 SC7A20H：姿态识别 + 软件双击检测，跑在单独的任务里（200Hz）。
 #include <Arduino.h>
+#include "core/runtime.h"
 
 bool motionBegin();
 // 轴向映射（0=X 1=Y 2=Z，符号 ±1）：TOP = 竖拿时朝上的轴，KEY = 指向按键那条边的轴
@@ -20,9 +21,7 @@ uint32_t motionPoseChangedAt();
 void motionGravity(float &top, float &keys, float &normal);  // 低通后的三个方向分量（g）
 
 // 双击后背
-void motionTapEnable(bool on);
-void motionSetReadingUi(bool on);  // 主循环告诉它现在是不是阅读界面（双击只在阅读界面翻页）
-bool motionTapEnabled();
+void motionSetTapAction(runtime::TapAction action);
 void motionTapDebug(bool on);  // 串口打印每次冲击的幅度，用来调门限
 void motionSetTapThr(float g);
 float motionTapThr();

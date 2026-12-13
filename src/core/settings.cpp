@@ -27,6 +27,7 @@ static void defaults(Settings &s) {
   s.ttsVolume = TTS_VOL_DEFAULT;
   s.ttsSpeed = TTS_SPEED_DEFAULT;
   s.ttsAutoPage = true;
+  s.ttsTapPause = true;
   s.autoDesk = true;
   s.wifiOn = true;
   s.autoTime = true;
@@ -75,6 +76,7 @@ void settingsLoad() {
   s.ttsVolume = constrain(s_nvs.getUChar("ttsVol", s.ttsVolume), 0, 100);
   s.ttsSpeed = constrain(s_nvs.getFloat("ttsSpeed", s.ttsSpeed), TTS_SPEED_MIN, TTS_SPEED_MAX);
   s.ttsAutoPage = s_nvs.getBool("ttsPage", s.ttsAutoPage);
+  s.ttsTapPause = s_nvs.getBool("ttsTap", s.ttsTapPause);
   s.autoDesk = s_nvs.getBool("autoDesk", s.autoDesk);
   s.wifiOn = s_nvs.getBool("wifiOn", s.wifiOn);
   s.autoTime = s_nvs.getBool("autoTime", s.autoTime);
@@ -111,6 +113,7 @@ void settingsSave() {
   s_nvs.putUChar("ttsVol", s.ttsVolume);
   s_nvs.putFloat("ttsSpeed", s.ttsSpeed);
   s_nvs.putBool("ttsPage", s.ttsAutoPage);
+  s_nvs.putBool("ttsTap", s.ttsTapPause);
   s_nvs.putBool("autoDesk", s.autoDesk);
   s_nvs.putBool("wifiOn", s.wifiOn);
   s_nvs.putBool("autoTime", s.autoTime);
