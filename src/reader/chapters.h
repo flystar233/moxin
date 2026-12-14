@@ -10,7 +10,8 @@ class ChapterScanner {
   // 喂完了：把认出的章节写进 m.ch / m.titles / m.heads（标题行同时当标题段）。
   // 平均一章不到 400 字节，多半是把正文认成了标题，就不算
   void finish(BookMeta &m);
-  size_t found() const { return ch_.size(); }
+  // 仅含已经结束的标题行，供流式分页使用。finish 后须改用最终目录。
+  const BookMeta &pending() const { return tmp_; }
 
  private:
   void endLine();
@@ -18,7 +19,4 @@ class ChapterScanner {
   std::string line_;         // 当前这一行（只留前 4KB，标题不会那么长）
   bool lineLong_ = false;
   BookMeta tmp_;             // 认出来的章节先放这里
-  std::vector<Chapter> &ch_ = tmp_.ch;
 };
-
-bool isChapterHeading(const char *p, uint32_t n);

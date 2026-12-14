@@ -13,10 +13,9 @@
 #include "core/settings.h"
 #include "core/runtime.h"
 #include "net/wifi.h"
-#include "reader/book.h"
+#include "reader/controller.h"
 #include "sentence.h"
 #include "tts_client.h"
-#include "ui/views.h"  // reader::saveProgress()
 
 namespace tts {
 namespace {
@@ -597,12 +596,13 @@ bool say(const String &text) {
   return beginSession(0, true, text);
 }
 
-void stop() {
-  if (s_state == ST_IDLE) return;
+bool stop() {
+  if (s_state == ST_IDLE) return true;
   bool wasSay = s_say;
   stopInternal(true);
   if (!wasSay && bookIsOpen()) reader::saveProgress();
   app::invalidate(Refresh::Partial);  // 页脚的"朗读中"要擦掉
+  return s_state == ST_IDLE;
 }
 
 void togglePause() {
@@ -762,7 +762,7 @@ void tick() {
     uint32_t cur = currentOffset();
     if (cur != s_curOff) s_curOff = cur;
     // 每一轮都看一下页码：菜单开着的这段时间句子会往下走，关掉菜单后要能追上
-    if (settings().ttsAutoPage && s_state == ST_PLAY && app::rootIsReader() && app::top() && app::top()->isRoot()) {
+    if (settings().ttsAutoPage && s_state == ST_PLAY && app::readerVisible()) {
       int p = bookPageOf(s_curOff);
       if (p != bookPage()) {
         bookSetPage(p);

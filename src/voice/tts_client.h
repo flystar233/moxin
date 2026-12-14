@@ -22,9 +22,7 @@ struct Params {
 
 struct SynthResult {
   bool ok = false;
-  bool stopped = false;  // 被 stop 打断
   String error;          // ok 为 false 时给屏上显示
-  uint32_t bytes = 0;    // 解出来的 PCM 字节数
 };
 
 // 一个朗读会话用一个实例：Edge 内部保持 WebSocket 连接和 MP3 解码器。

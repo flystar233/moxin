@@ -10,7 +10,7 @@
 struct BookEntry {
   String path;     // BUILTIN_PATH = 内置
   String title;
-  uint32_t bytes;  // 文件大小
+  uint32_t recent; // 最近打开的序号，0 表示从未打开
   int permille;    // 读到千分之几，-1 = 没读过
 };
 
@@ -19,6 +19,7 @@ bool libraryScan();                               // 挂载卡、重新列书；
 const std::vector<BookEntry> &libraryBooks();     // 最近读过的在前
 String libraryLastPath();                         // 上次读的书（没有 = 内置）
 void librarySetLast(const String &path);
+bool libraryForget(const String &path);  // 仅在原书删除成功后清理该书的进度和最近阅读记录
 // 上次读的书读到哪一章（章名），桌面上显示；换书时清空
 String libraryLastChapter();
 void librarySetChapter(const String &title);

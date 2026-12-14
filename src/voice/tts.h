@@ -21,7 +21,7 @@ bool ready(String *why = nullptr);
 bool start(uint32_t off);
 // 念一段临时文本（试听、串口 tts say），不跟正文、不翻页
 bool say(const String &text);
-void stop();
+bool stop();           // false 表示后台任务仍在退出，不能切换书籍或复用音频资源
 void togglePause();
 bool active();
 bool paused();

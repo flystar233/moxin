@@ -11,7 +11,8 @@
 #include "core/ota.h"
 #include "core/settings.h"
 #include "voice/tts.h"
-#include "ui/views.h"
+#include "ui/book_transfer.h"
+#include "reader/controller.h"
 #include "wifi.h"
 
 namespace net {
@@ -27,7 +28,7 @@ static uint8_t *s_wbuf = nullptr;
 static size_t s_wlen = 0;
 static File s_up;
 static String s_upName, s_upPath, s_upTmp, s_upErr;
-static bool s_upOk = false;
+static bool s_upOk = false, s_uploadOpen = false;
 static uint32_t s_upBytes = 0;
 static bool s_fwOk = false;
 static String s_fwErr;
@@ -239,7 +240,7 @@ function upload(files,dir,container,after){
   const next=()=>{
     if(i>=list.length){after&&after();return}
     const f=list[i++],ui=upRow(container,f.name);
-    const x=new XMLHttpRequest();x.open('POST','/upload?dir='+encodeURIComponent(dir));
+    const x=new XMLHttpRequest();x.open('POST','/upload?dir='+encodeURIComponent(dir)+'&size='+f.size);
     const fd=new FormData();fd.append('f',f,f.name);
     x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(100*e.loaded/e.total);ui.fill.style.width=p+'%';ui.pct.textContent=p+'%'}};
     x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
@@ -422,25 +423,43 @@ static void flushBuf() {
   s_wlen = 0;
 }
 
+static void abortUpload() {
+  if (s_up) s_up.close();
+  if (s_upTmp.length()) SD_MMC.remove(s_upTmp);
+  s_uploadOpen = s_upOk = false;
+  s_upErr = "传输中断";
+  bookTransfer::finish(false, s_upErr);
+}
+
 static void onUpload() {
   HTTPUpload &u = s_srv->upload();
   app::markActivity();
   if (u.status == UPLOAD_FILE_START) {
     String dir = s_srv->arg("dir");
+    if (s_uploadOpen) abortUpload();
     if (s_up) s_up.close();
     s_upTmp = "";
     s_upName = baseName(u.filename);
     s_upErr = "";
-    s_upOk = s_sd && s_wbuf && allowedDir(dir) && s_upName.length() && !s_upName.startsWith(".") && okExt(dir, s_upName);
-    if (!s_upOk) { s_upErr = s_sd ? "只能传 TXT、EPUB（书）和 EFNT（字库）" : "没有 TF 卡"; return; }
+    s_upBytes = 0;
+    s_wlen = 0;
+    s_uploadOpen = true;
+    const bool allowed = allowedDir(dir) && s_upName.length() && !s_upName.startsWith(".") && okExt(dir, s_upName);
+    if (allowed && dir == "/books") {
+      // HTTP 的 Content-Length 含文件以外的表单字段。网页提供的大小只用于显示。
+      bookTransfer::begin(s_upName, strtoul(s_srv->arg("size").c_str(), nullptr, 10), true);
+    }
+    s_upOk = s_sd && s_wbuf && allowed;
+    if (!s_upOk) {
+      s_upErr = !s_sd ? "没有 TF 卡" : !s_wbuf ? "内存不足" : "只能传 TXT、EPUB（书）和 EFNT（字库）";
+      return;
+    }
     if (!SD_MMC.exists(dir)) SD_MMC.mkdir(dir);
     s_upPath = dir + "/" + s_upName;
     s_upTmp = s_upPath + ".part";  // 先写临时文件，传完再改名，断了不会留下半本书
     if (SD_MMC.exists(s_upTmp)) SD_MMC.remove(s_upTmp);
     s_up = SD_MMC.open(s_upTmp, FILE_WRITE);
     if (!s_up) { s_upOk = false; s_upErr = "建不了文件"; }
-    s_upBytes = 0;
-    s_wlen = 0;
   } else if (u.status == UPLOAD_FILE_WRITE) {
     if (!s_upOk) return;
     const uint8_t *p = u.buf;
@@ -454,24 +473,24 @@ static void onUpload() {
       if (s_wlen == WBUF) flushBuf();
     }
     s_upBytes += u.currentSize;
+    if (s_upOk) bookTransfer::progress(s_upBytes);
   } else if (u.status == UPLOAD_FILE_END) {
-    if (!s_upTmp.length()) return;
+    s_uploadOpen = false;
     if (s_upOk) flushBuf();
     if (s_up) s_up.close();
     if (s_upOk) {
       s_upOk = sdCommitUpload(s_upPath, s_upBytes);
     }
     if (!s_upOk) {
-      SD_MMC.remove(s_upTmp);
-      s_upErr = "写卡失败（卡满了？）";
+      if (s_upTmp.length()) SD_MMC.remove(s_upTmp);
+      if (!s_upErr.length()) s_upErr = "写卡失败（卡满了？）";
+      bookTransfer::finish(false, s_upErr);
       return;
     }
+    bookTransfer::finish(true);
     note("收到 " + s_upName + "（" + sizeText(s_upBytes) + "）");
   } else if (u.status == UPLOAD_FILE_ABORTED) {
-    if (s_up) s_up.close();
-    if (s_upTmp.length()) SD_MMC.remove(s_upTmp);
-    s_upOk = false;
-    s_upErr = "传输中断";
+    abortUpload();
   }
 }
 
@@ -521,8 +540,7 @@ static void firmwareDone() {
 // =====================================================================
 bool transferStart(String *why) {
   if (s_on) return true;
-  if (tts::active()) tts::stop();  // 语音朗读也在用 Wi-Fi，先停掉
-  if (busy()) {
+  if (!tts::stop() || busy()) {
     if (why) *why = "网络任务尚未结束，请稍后重试";
     return false;
   }
@@ -586,6 +604,8 @@ void transferStop() {
 void transferLoop() {
   if (!s_on) return;
   s_srv->handleClient();
+  // WebServer 在一次 handleClient 中读完整个表单。异常断连也要收回屏幕。
+  if (s_uploadOpen) abortUpload();
   if (s_reboot && (int32_t)(millis() - s_rebootAt) > 0) {
     Serial.println("[传输] 重启进新固件");
     Serial.flush();

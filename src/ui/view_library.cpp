@@ -1,9 +1,11 @@
-// 书库只在进入时读取目录与进度，移动光标只重绘可见书目。
+// 进入书库或传书完成时读取目录与进度，移动光标只重绘可见书目。
 #include <algorithm>
+#include "book_transfer.h"
 #include "ink.h"
 #include "text/utf8.h"
 #include "menu_logic.h"
 #include "reader/library.h"
+#include "reader/controller.h"
 #include "views.h"
 #include "widgets.h"
 
@@ -142,17 +144,35 @@ bool drawSpine(int slot,const BookEntry &book,bool active,bool selected,bool ser
 
 class LibraryView : public View {
  public:
-  LibraryView() {
+  LibraryView() { reload(); }
+  void onTick() override {
+    if (revision_ == bookTransfer::revision()) return;
+    String selected;
+    if (cursor_ < (int)order_.size() && order_[cursor_] < (int)libraryBooks().size())
+      selected = libraryBooks()[order_[cursor_]].path;
+    reload();
+    for (size_t i = 0; i < order_.size(); ++i)
+      if (libraryBooks()[order_[i]].path == selected) { cursor_ = i; break; }
+    app::invalidate();
+  }
+  void reload() {
+    revision_ = bookTransfer::revision();
+    series_.clear();
+    order_.clear();
+    cursor_ = 0;
+    current_ = -1;
     cardOk_ = libraryScan();
     const auto &books = libraryBooks();
     const String last = bookIsOpen() ? bookPath() : libraryLastPath();
     for (size_t i=0;i<books.size();++i) {
-      if (books[i].path == last && (bookIsOpen() || libraryRecentSeq(last) || books[i].permille>=0))
+      if (books[i].path == last && (bookIsOpen() || books[i].recent || books[i].permille>=0))
         current_ = i;
     }
     // 只调整书库视图的索引，避免影响串口书号、缓存淘汰和最近阅读记录。
     std::vector<String> names;
     std::vector<int> groups;
+    order_.reserve(books.size());
+    groups.reserve(books.size());
     names.reserve(books.size());
     for (size_t i=0;i<books.size();++i) {
       order_.push_back(i);
@@ -203,7 +223,7 @@ class LibraryView : public View {
       gfx::d().fillRect(m,sy,gfx::W()-2*m,max(2,P(2)),EPD_BLACK);
       gfx::fillStipple(m+P(2),sy+max(2,P(2)),gfx::W()-2*m-P(4),P(3),1);
     }
-    String selectedHint="翻页选择  ·  菜单打开  ·  长按返回";
+    String selectedHint="翻页选择  ·  菜单打开  ·  长按菜单操作";
     for (int i=first;i<min(first+per,n);++i) {
       int index=order_[i];
       const auto &book=books[index];
@@ -211,7 +231,7 @@ class LibraryView : public View {
       int pm=active && bookIsOpen() && book.path==bookPath() ? bookPermille() : book.permille;
       bool extra=drawSpine(i-first,book,active,i==cursor_,series_[index],pm);
       if (i==cursor_ && extra) {
-        selectedHint="《"+book.title+"》  ·  菜单打开";
+        selectedHint="长按菜单操作  ·  《"+book.title+"》";
       }
     }
     ink::footer(selectedHint);
@@ -220,8 +240,18 @@ class LibraryView : public View {
   void onKey(Key key, Press press) override {
     int n=libraryBooks().size();
     if (key==Key::Menu) {
-      if (press==Press::Long) app::pop();
-      else if (press==Press::Short && cursor_<n) openAt(cursor_);
+      if (!n) { if (press==Press::Long) app::pop(); return; }
+      if (revision_ != bookTransfer::revision()) onTick();
+      if (cursor_ >= (int)order_.size() || order_[cursor_] >= (int)libraryBooks().size()) return;
+      if (press==Press::Long) {
+        const String path = libraryBooks()[order_[cursor_]].path;
+        app::push(newBookActionsView(path, [this] {
+          const int old = cursor_;
+          reload();
+          cursor_ = min(old, max(0, (int)order_.size()-1));
+          app::invalidate(Refresh::Full);
+        }));
+      } else if (press==Press::Short) openAt(cursor_);
       return;
     }
     int next=menu::move(cursor_,key==Key::Next ? 1 : -1,n,perPage(),press!=Press::Short);
@@ -239,7 +269,7 @@ class LibraryView : public View {
     if (!bookIsOpen() || path!=bookPath()) {
       app::busy("正在打开…");
       if (!reader::openBook(path)) {
-        app::toast("打不开这本书", bookError(), 2500);
+        app::toast("打不开这本书", reader::openError(), 2500);
         return;
       }
     }
@@ -247,6 +277,7 @@ class LibraryView : public View {
   }
 
   std::vector<bool> series_;
+  uint32_t revision_ = 0;
   std::vector<int> order_;
   int cursor_=0, current_=-1;
   bool cardOk_=false;

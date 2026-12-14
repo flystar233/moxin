@@ -3,12 +3,14 @@
 
 #include "core/ota.h"
 #include "core/settings.h"
+#include "book_transfer.h"
 #include "gfx.h"
 #include "list_view.h"
 #include "menu_logic.h"
+#include "toc_index.h"
 #include "net/update.h"
 #include "net/wifi.h"
-#include "reader/book.h"
+#include "reader/controller.h"
 #include "reader/library.h"
 #include "text/font.h"
 #include "views.h"
@@ -67,22 +69,7 @@ static void openReading() { app::push(newReadingSettings()); }
 static void openVoice() { app::push(newVoiceSettings()); }
 static void openSystem() { app::push(newSystemSettings()); }
 
-// 目录只折叠相邻且同名的页首标题。保留第一项的起始位置，正文分页与书签不变。
-static int tocCount(std::vector<uint16_t> *rows=nullptr) {
-  static_assert(CHAPTER_MAX<=65535,"目录索引需要更宽的类型");
-  const auto &ch=bookChapters();
-  int count=0, first=-1;
-  for (int i=0;i<(int)ch.size();++i) {
-    if (first>=0 && ch[first].tLen==ch[i].tLen) {
-      int a=bookPageOf(ch[first].off), b=bookPageOf(ch[i].off);
-      if (b-a<=1 && menu::joinHeading(bookChapterTitle(first).c_str(),a,bookChapterTitle(i).c_str(),b)) continue;
-    }
-    first=i;
-    if (rows) rows->push_back(i);
-    ++count;
-  }
-  return count;
-}
+static void openBookInfo();
 
 class ReaderMenu : public MenuView {
   int chapters_=-1;
@@ -103,8 +90,12 @@ class ReaderMenu : public MenuView {
       if (n) app::push(newTocView());
       else app::toast("没有章节目录", "可按页码跳转");
     });
-    add("跳转进度", String(bookPage()+1) + " / " + bookPageCount() + " 页",
-        [] { app::push(newJumpView()); });
+    if (n >= toc::quickThreshold)
+      add("快速找章", "按范围", [] { app::push(newTocView(true)); });
+    if (bookPageCount())
+      add("跳转进度", String(bookPage()+1) + " / " + bookPageCount() + " 页",
+          [] { app::push(newJumpView()); });
+    add("本书信息", pct(bookPermille()), openBookInfo);
     add("阅读设置", fontStatus(), openReading);
     if (tts::active()) {
       add(tts::paused() ? "继续朗读" : "暂停朗读", tts::statusText(),
@@ -144,11 +135,142 @@ View *newDeskMenu() { return new DeskMenu(); }
 
 // 确认字体后才加载。切换失败时恢复偏好，不覆盖之前的选择。
 static bool stopForLayout() {
-  if (!tts::active()) return true;
-  tts::stop();
-  if (!tts::active()) return true;
+  if (tts::stop()) return true;
   app::toast("朗读正在停止", "请稍后重试");
   return false;
+}
+
+// 阅读页、书库操作菜单和详情页共用同一个默认取消的确认框。
+static void confirmBookDelete(const BookSelection &target, const String &title,
+                              std::function<void()> returnToShelf) {
+  const String name = gfx::fit(title, Font::Ui, gfx::W() - gfx::px(80));
+  const uint32_t revision = bookTransfer::revision();
+  app::push(newConfirmView("删除《" + name + "》？",
+      "将永久删除原文件、缓存和阅读进度。" + target.path, [target, revision, returnToShelf] {
+    if (revision != bookTransfer::revision()) {
+      app::toast("书库已更新", "请重新选择要删除的书");
+      return;
+    }
+    if (target.current && !stopForLayout()) return;
+    if (!bookDeleteSelected(target)) {
+      app::toast("删除失败", bookError(), 3500);
+      return;
+    }
+    const String warning = bookError();
+    if (target.current && app::rootIsReader()) {
+      // 原阅读页已失效，不能让返回键再回到这本书。
+      app::enterDesk();
+      app::push(newDeskMenu());
+      app::push(newLibraryView());
+    } else if (returnToShelf) {
+      returnToShelf();
+    }
+    app::toast("已删除本书", warning, warning.length() ? 3500 : 1500);
+  }));
+}
+
+class BookInfoView final : public MenuView {
+ public:
+  BookInfoView(const BookSelection &target, const BookDetails &info, std::function<void()> done)
+      : MenuView("本书信息"), target_(target), info_(info), done_(done) {}
+  const char *name() const override { return "book-info"; }
+
+ protected:
+  void build() override {
+    const String &path = target_.path;
+    const bool builtin = path == BUILTIN_PATH;
+    auto field = [this](const String &label, const String &value) {
+      add(label, value, [label, value] { app::toast(label, value, 4500); });
+    };
+    field("书名", info_.title);
+    field("作者", info_.author.length() ? info_.author : String("未知"));
+    String lower = path;
+    lower.toLowerCase();
+    field("格式", builtin ? "内置文章" : lower.endsWith(".epub") ? "EPUB" : "TXT");
+    const uint32_t bytes = target_.source.size;
+    field("文件大小", bytes < 1024 ? String(bytes) + " B" :
+          bytes < 1048576 ? String(bytes / 1024.0, 1) + " KB" : String(bytes / 1048576.0, 1) + " MB");
+    const uint32_t chars = info_.characters;
+    field("正文字数", chars == UINT32_MAX ? String("读取失败") : String(chars) + " 字");
+    const int chapters = info_.chapters;
+    field("目录", chapters ? String(chapters) + " 章" : String("无目录"));
+    int page = target_.current ? bookPage() + 1 : info_.page;
+    int pm = target_.current ? bookPermille() : info_.permille;
+    field("页码", String(page) + " / " + info_.pages + " 页");
+    field("阅读进度", pm < 0 ? String("未读") : pct(pm));
+    if (builtin) return;
+    field("文件路径", path);
+    add("删除本书", "需确认", [this] {
+      confirmBookDelete(target_, info_.title, done_);
+    });
+  }
+ private:
+  BookSelection target_;
+  BookDetails info_;
+  std::function<void()> done_;
+};
+
+static void showBookInfo(const BookSelection &target, std::function<void()> done = nullptr) {
+  if (!target.current) app::busy("正在读取书籍信息…");
+  BookDetails info;
+  if (!reader::describeBook(target, info)) {
+    app::toast("无法查看信息", bookError(), 3000);
+    return;
+  }
+  if (target.current) info.chapters = tocCount();
+  app::push(new BookInfoView(target, info, done));
+}
+
+static void openBookInfo() {
+  BookSelection target;
+  if (bookSelect(bookPath(), target)) showBookInfo(target);
+  else app::toast("无法查看信息", bookError());
+}
+
+class BookActionsView final : public MenuView {
+ public:
+  BookActionsView(const String &path, std::function<void()> refresh)
+      : MenuView("书籍操作"), name_(titleFromPath(path)), refresh_(refresh) {
+    if (!bookSelect(path, target_)) error_ = bookError();
+  }
+  const char *name() const override { return "book-actions"; }
+ protected:
+  void build() override {
+    add("查看信息", name_, [this] {
+      if (!ready()) return;
+      showBookInfo(target_, [this] {
+        app::pop();  // 详情页
+        afterDelete();
+      });
+    });
+    if (target_.path != BUILTIN_PATH) {
+      add("删除本书", "需确认", [this] {
+        if (ready()) confirmBookDelete(target_, name_, [this] { afterDelete(); });
+      });
+    }
+    add("返回书库", "", [] { app::pop(); });
+    add("返回上一级", "", [] { app::pop(); app::pop(); });
+  }
+ private:
+  bool ready() const {
+    if (error_.length()) { app::toast("无法读取书籍", error_); return false; }
+    if (revision_ == bookTransfer::revision()) return true;
+    app::toast("书库已更新", "请返回书库重新选择");
+    return false;
+  }
+  void afterDelete() {
+    auto refresh = refresh_;
+    app::pop();  // 操作菜单
+    refresh();
+  }
+  BookSelection target_;
+  String name_, error_;
+  std::function<void()> refresh_;
+  uint32_t revision_ = bookTransfer::revision();
+};
+
+View *newBookActionsView(const String &path, std::function<void()> refreshShelf) {
+  return new BookActionsView(path, refreshShelf);
 }
 
 static void applyFace(String family, int size) {
@@ -506,15 +628,9 @@ class DeviceSettings : public MenuView {
     add("姿态校准", settings().calibrated ? "已校准" : "默认", [] { app::push(newCalView()); });
     add("清除阅读缓存", "", [] {
       app::push(newConfirmView("清除阅读缓存？", "保留书籍和进度。下次打开时需要重新导入、排版。", [] {
-        if (!stopForLayout()) return;
-        reader::flushProgress();
-        int n = bookCacheClear();
-        if (bookIsOpen() && bookPath() != BUILTIN_PATH) {
-          app::busy("正在重新导入…");
-          String path = bookPath();
-          if (!reader::openBook(path)) { app::toast("重新导入失败", "请检查 TF 卡"); return; }
-        }
-        app::toast("阅读缓存已清除", String(n) + " 个文件");
+        int n = reader::clearCache();
+        if (n < 0) app::toast("清理或重新导入失败", reader::openError());
+        else app::toast("阅读缓存已清除", String(n) + " 个文件");
       }));
     });
     add("恢复默认设置", "", [] {
@@ -575,35 +691,3 @@ class SystemSettings : public MenuView {
   int minute_=-2;
 };
 View *newSystemSettings() { return new SystemSettings(); }
-
-// =====================================================================
-// 目录
-// =====================================================================
-class TocView : public ListView {
- public:
-  TocView() : ListView("目录") {
-    rows_.reserve(bookChapters().size());
-    tocCount(&rows_);
-    cursor_ = max(0,currentRow());
-  }
-  const char *name() const override { return "toc"; }
-
- protected:
-  int count() const override { return rows_.size(); }
-  int currentRow() const {
-    int chapter=bookChapterAt(bookOffset());
-    return int(std::upper_bound(rows_.begin(),rows_.end(),chapter)-rows_.begin())-1;
-  }
-  void row(int i, ListRow &r) const override {
-    r.label = bookChapterTitle(rows_[i]);
-    r.value = String(bookPageOf(bookChapters()[rows_[i]].off) + 1);
-    r.marked = i == currentRow();
-  }
-  void select(int i) override {
-    reader::gotoOffset(bookChapters()[rows_[i]].off);
-    app::popToRoot(Refresh::Full);
-  }
- private:
-  std::vector<uint16_t> rows_;
-};
-View *newTocView() { return new TocView(); }

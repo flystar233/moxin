@@ -1,6 +1,7 @@
 #include "epub.h"
 
 #include "text_types.h"
+#include "text/utf8.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -92,11 +93,6 @@ class Zip {
   bool read(const std::string &name, std::string &out) {
     const ZipEntry *z = find(name);
     return z && readEntry(*z, out);
-  }
-
-  uint32_t usize(const std::string &name) const {
-    const ZipEntry *z = find(name);
-    return z ? z->usize : 0;
   }
 
  private:
@@ -220,14 +216,9 @@ bool parseTag(const std::string &s, size_t &pos, Tag &t) {
 }
 
 void putUtf8(std::string &o, uint32_t cp) {
-  if (cp < 0x80) o += (char)cp;
-  else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 0x3F)); }
-  else if (cp < 0x10000) {
-    o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F));
-  } else {
-    o += (char)(0xF0 | (cp >> 18)); o += (char)(0x80 | ((cp >> 12) & 0x3F));
-    o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F));
-  }
+  char b[4];
+  int n = utf8Encode(cp, b);
+  o.append(b, n);
 }
 
 // s[pos] == '&'：解一个实体，成功返回码位并把 pos 移到 ';' 之后；不认识返回 0
@@ -238,7 +229,7 @@ uint32_t entity(const std::string &s, size_t &pos) {
   uint32_t cp = 0;
   if (!k.empty() && k[0] == '#') {
     cp = (k.size() > 1 && (k[1] == 'x' || k[1] == 'X')) ? strtoul(k.c_str() + 2, nullptr, 16) : strtoul(k.c_str() + 1, nullptr, 10);
-    if (cp == 0 || cp > 0x10FFFF) return 0;
+    if (!cp || !unicodeScalar(cp)) return 0;
   } else {
     static const struct { const char *n; uint32_t cp; } E[] = {
         {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 0xA0},
@@ -372,11 +363,7 @@ class Emitter {
   void putRaw(uint32_t cp) {
     if (err_) return;
     char b[4];
-    int n = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (n == 1) b[0] = cp;
-    else if (n == 2) { b[0] = 0xC0 | (cp >> 6); b[1] = 0x80 | (cp & 0x3F); }
-    else if (n == 3) { b[0] = 0xE0 | (cp >> 12); b[1] = 0x80 | ((cp >> 6) & 0x3F); b[2] = 0x80 | (cp & 0x3F); }
-    else { b[0] = 0xF0 | (cp >> 18); b[1] = 0x80 | ((cp >> 12) & 0x3F); b[2] = 0x80 | ((cp >> 6) & 0x3F); b[3] = 0x80 | (cp & 0x3F); }
+    const int n = utf8Encode(cp, b);
     // 等着落定的位置：落在第一个不是空白的字上
     bool ws = cp == '\n' || cp == ' ' || cp == '\t' || cp == 0x3000 || cp == 0xA0;
     if (!ws && !pending_.empty()) {
@@ -444,7 +431,8 @@ void htmlToText(const std::string &s, uint32_t file, Emitter &em, std::vector<ui
       if (s.compare(i, 9, "<![CDATA[") == 0) {
         size_t e = s.find("]]>", i + 9);
         if (e == std::string::npos) e = n;
-        for (size_t k = i + 9; k < e && !skip; k++) em.ch((unsigned char)s[k], heads, headSpots);  // 极少见，只当 ASCII
+        uint32_t k = i + 9;
+        while (!skip && k < e) em.ch(utf8Next(s.data(), e, k), heads, headSpots);
         i = e + 3;
         continue;
       }
@@ -479,14 +467,10 @@ void htmlToText(const std::string &s, uint32_t file, Emitter &em, std::vector<ui
       uint32_t cp = entity(s, j);
       if (cp) { em.ch(cp, heads, headSpots); i = j; continue; }
     }
-    // 一个 UTF-8 字符
-    unsigned char b = c;
-    int l = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 1;
-    if (i + l > n) l = 1;
-    uint32_t cp = l == 1 ? (b < 0x80 ? b : '?') : (b & (0xFF >> (l + 1)));
-    for (int k = 1; k < l; k++) cp = (cp << 6) | (s[i + k] & 0x3F);
+    uint32_t next = i;
+    const uint32_t cp = utf8Next(s.data(), n, next);
     if (cp >= 0x20 || cp == '\t') em.ch(cp, heads, headSpots);
-    i += l;
+    i = next;
   }
   em.newline();
 }

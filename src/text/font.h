@@ -19,9 +19,9 @@ class EFont {
   int size() const { return size_; }
   int ascent() const { return asc_; }
   int descent() const { return desc_; }
-  uint32_t glyphCount() const { return count_; }
   bool glyph(uint32_t cp, Glyph &g) const;  // 二分查找，没有这个字返回 false
   // 前进宽度，没有这个字返回 0
+  const uint8_t *advanceTable() const { return adv_; }
   int advance(uint32_t cp) const {
     if (cp < 0x10000 && adv_) return adv_[cp];
     Glyph g;

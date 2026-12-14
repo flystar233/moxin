@@ -8,7 +8,7 @@
 #include "menu_logic.h"
 #include "input/events.h"
 #include "input/motion.h"
-#include "reader/book.h"
+#include "reader/controller.h"
 #include "reader/library.h"
 #include "text/font.h"
 #include "art_shutdown.h"
@@ -40,7 +40,6 @@ class MessageView : public View {
  public:
   MessageView(const String &a, const String &b, uint32_t ms) : a_(a), b_(b), ms_(ms) {}
   const char *name() const override { return "message"; }
-  bool overlay() const override { return true; }
   bool acceptsPose() const override { return false; }
   void draw() override {
     app::drawBelow(this);
@@ -64,7 +63,6 @@ class ConfirmView : public View {
  public:
   ConfirmView(const String &t, const String &l, std::function<void()> yes) : t_(t), l_(l), yes_(yes) {}
   const char *name() const override { return "confirm"; }
-  bool overlay() const override { return true; }
   bool acceptsPose() const override { return false; }
   void draw() override {
     app::drawBelow(this);

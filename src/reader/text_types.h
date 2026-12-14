@@ -8,6 +8,12 @@
 // 正文：每本书导入时统一转成 UTF-8 纯文本（段落之间是 \n），所有位置都是这份正文里的字节位置。
 // 阅读进度、章节、分页表都按这个位置存，换字号、换屏都不变。
 
+// 原书大小、修改时间和开头 4 KiB 的哈希，缓存和书库操作都用它识别原文件。
+struct BookStamp {
+  uint32_t size = 0, time = 0, hash = 0;
+  bool operator==(const BookStamp &o) const { return size == o.size && time == o.time && hash == o.hash; }
+};
+
 struct Chapter {
   uint32_t off;    // 这一章在正文里的起点（一段的第一个字）；排版时从新的一页开始
   uint32_t tOff;   // 标题在标题池里的位置（EPUB 的目录标题不一定和正文一样，单独存）
@@ -19,6 +25,7 @@ struct BookMeta {
   std::string title, author;
   std::string info;                // 编码、大小等，给"关于本机"看
   uint32_t len = 0;                // 正文字节数
+  uint32_t characters = 0;         // 规范化正文的非空白字符数（含标点）
   std::vector<Chapter> ch;         // 按位置排好
   std::string titles;              // 章节标题池
   std::vector<uint32_t> heads;     // 标题段的起点（居中加粗），排好序
@@ -49,6 +56,12 @@ struct Layout {
   int indentWidth = 0;   // 段首缩进
   uint32_t fontId = 0;   // 正文字库（文件和字号）的指纹：字号一样、字体不同，字宽也不同
   AdvanceFn adv = nullptr;
+  // 当前正文 EFNT 的 BMP 字宽表，仅加速查询；缺字和其他字体走 adv。
+  const uint8_t *widths = nullptr;
+  int advance(uint32_t cp) const {
+    if (widths && cp < 65536 && widths[cp]) return widths[cp];
+    return adv(cp);
+  }
   bool operator==(const Layout &o) const {
     return maxWidth == o.maxWidth && linesPerPage == o.linesPerPage && indentWidth == o.indentWidth &&
            fontId == o.fontId && adv == o.adv;

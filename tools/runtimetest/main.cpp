@@ -94,6 +94,14 @@ int main() {
   CHECK(recoverFile(d,path) && d.files[path]=="new" && d.files.size()==1);
   Source rd;
   TextWindow tw(malloc);
+  tw.reset(2048, 128);
+  CHECK(!tw.ensure(0, 129, rd));  // 请求超出窗口，不能用缺字的半页冒充成功
+  CHECK(!tw.ensure(100, 90, rd) && !tw.covers(100, 90));
+  CHECK(!tw.ensure(2100, 2200, rd));
+  CHECK(tw.ensure(1, 129, rd) && tw.covers(1, 129));
+  CHECK(tw.ensure(2000, 3000, rd) && tw.covers(2000, 2048));
+  CHECK(!tw.covers(2100, 2200));
+  rd.bytes = 0;
   tw.reset(8u<<20,1u<<20);
   CHECK(tw.ensure(0,4096,rd) && rd.bytes<=262144);
   for (unsigned i=0;i<2000;++i) {

@@ -38,8 +38,11 @@ int progressPermille(const String &path) {
   return s_nvs.isKey(k.c_str()) ? s_nvs.getUShort(k.c_str(), 0) : -1;
 }
 
-static uint32_t recentSeq(const String &path) { return s_nvs.getUInt(keyFor('r', path).c_str(), 0); }
-uint32_t libraryRecentSeq(const String &path) { return recentSeq(path); }
+uint32_t libraryRecentSeq(const String &path) { return s_nvs.getUInt(keyFor('r', path).c_str(), 0); }
+
+static void addBook(const String &path) {
+  s_books.push_back({path, titleFromPath(path), libraryRecentSeq(path), progressPermille(path)});
+}
 
 // 列一个目录里的书；depth > 0 时也进子文件夹（/books/作者/书.epub 这种放法）
 static void scanDir(const char *dir, int depth) {
@@ -53,7 +56,7 @@ static void scanDir(const char *dir, int depth) {
     String lower = e.name;
     lower.toLowerCase();
     if (!lower.endsWith(".txt") && !lower.endsWith(".epub")) continue;
-    s_books.push_back({e.path, titleFromPath(e.path), e.size, progressPermille(e.path)});
+    addBook(e.path);
   }
 }
 
@@ -68,17 +71,11 @@ bool libraryScan() {
       scanDir("/", 0);
     }
   }
-  s_books.push_back({BUILTIN_PATH, GUOQINLUN_TITLE, (uint32_t)strlen(GUOQINLUN_TEXT), progressPermille(BUILTIN_PATH)});
-  // 最近读过的在前，没读过的按书名
-  std::vector<std::pair<uint32_t, size_t>> order;
-  for (size_t i = 0; i < s_books.size(); i++) order.push_back({recentSeq(s_books[i].path), i});
-  std::vector<BookEntry> sorted;
-  std::stable_sort(order.begin(), order.end(), [&](const std::pair<uint32_t, size_t> &a, const std::pair<uint32_t, size_t> &b) {
-    if (a.first != b.first) return a.first > b.first;
-    return s_books[a.second].title < s_books[b.second].title;
+  addBook(BUILTIN_PATH);
+  // 每本只从 NVS 读取一次最近序号。同名书保持扫描顺序。
+  std::stable_sort(s_books.begin(), s_books.end(), [](const BookEntry &a, const BookEntry &b) {
+    return a.recent != b.recent ? a.recent > b.recent : a.title < b.title;
   });
-  for (auto &o : order) sorted.push_back(s_books[o.second]);
-  s_books.swap(sorted);
   Serial.printf("[书库] %s，%u 本（含内置）\n", ok ? "TF 卡在" : "没有 TF 卡", (unsigned)s_books.size());
   return ok;
 }
@@ -95,6 +92,20 @@ void librarySetLast(const String &path) {
   s_nvs.putString("last", path == BUILTIN_PATH ? String("") : path);
   s_nvs.putUInt(keyFor('r', path).c_str(), ++s_seq);
   s_nvs.putUInt("seq", s_seq);
+}
+
+bool libraryForget(const String &path) {
+  if (!path.length() || path == BUILTIN_PATH) return false;
+  bool ok = true;
+  auto erase = [&](const char *key) {
+    if (s_nvs.isKey(key) && !s_nvs.remove(key)) ok = false;
+  };
+  if (libraryLastPath() == path) {
+    erase("lastch");
+    erase("last");
+  }
+  for (char prefix : {'p', 'q', 'r'}) erase(keyFor(prefix, path).c_str());
+  return ok;
 }
 
 String libraryLastChapter() { return s_nvs.getString("lastch", ""); }

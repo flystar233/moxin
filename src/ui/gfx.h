@@ -61,6 +61,7 @@ String bodyPath();
 int bodySize();
 int bodyAscent();
 int bodyAdvance(uint32_t cp);
+const uint8_t *bodyAdvances();
 void bodyGlyph(int x, int baseline, uint32_t cp, bool bold);
 
 // 刷屏；full = 全刷

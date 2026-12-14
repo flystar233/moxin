@@ -9,7 +9,8 @@
 #include "config.h"
 #include "core/ota.h"
 #include "net/wifi.h"
-#include "ui/views.h"
+#include "ui/book_transfer.h"
+#include "reader/controller.h"
 
 // 每收满这么多回一个确认（ACK = 0x06），电脑再发下一块。要小于串口接收缓冲（main.cpp 里 setRxBufferSize）。
 // 11-10 实测 4KB 一块只有 162KB/s，主要是每块一来一回的延迟，改 16KB
@@ -71,14 +72,21 @@ static void doPut(String args) {
   uint32_t want = strtoul(args.substring(sp2 + 1).c_str(), nullptr, 16);
   if (!path.startsWith("/")) path = "/" + path;
 
-  if (!sdMount()) { Serial.println("ERR 没有 TF 卡或挂载失败"); return; }
+  bookTransfer::begin(path, size, false);
+  auto refuse = [](const char *reason) {
+    Serial.print("ERR ");
+    Serial.println(reason);
+    bookTransfer::finish(false, reason);
+  };
+  SdSession sd;
+  if (!sd.ok) { refuse("没有 TF 卡或挂载失败"); return; }
   uint64_t freeB = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-  if (size + 65536 > freeB) { Serial.println("ERR 卡上空间不够"); sdUnmount(); return; }
+  if (uint64_t(size) + 65536 > freeB) { refuse("卡上空间不够"); return; }
   mkdirs(path);
   String tmp = path + ".part";  // 先写临时文件，校验通过再改名，传一半断了不会留下坏文件
   if (SD_MMC.exists(tmp)) SD_MMC.remove(tmp);
   File f = SD_MMC.open(tmp, FILE_WRITE);
-  if (!f) { Serial.println("ERR 建不了文件（路径或文件名不支持？）"); sdUnmount(); return; }
+  if (!f) { refuse("建不了文件（路径或文件名不支持？）"); return; }
 
   crcInit();
   setCpuFrequencyMhz(240);
@@ -102,9 +110,9 @@ static void doPut(String args) {
     // 一定要 flush：USB 串口不满一包不一定马上发，ACK 这一个字节会卡在发送缓冲里，
     // 电脑等不到 ACK 不发下一块，板子等不到下一块 5 秒后超时（11-10 传 4MB 的书反复失败就是它）
     Serial.flush();
+    bookTransfer::progress(size - left);
   }
   f.close();
-  setCpuFrequencyMhz(CPU_MHZ);
   if (ok && crc != want) { ok = false; why = "CRC 不对"; }
   if (ok) {
     ok = sdCommitUpload(path, size);
@@ -112,15 +120,17 @@ static void doPut(String args) {
   }
   if (!ok && SD_MMC.exists(tmp)) SD_MMC.remove(tmp);
   uint32_t ms = millis() - t0;
-  sdUnmount();
   if (ok) Serial.printf("OK %08lx %lu ms\n", (unsigned long)crc, (unsigned long)ms);
   else Serial.printf("ERR %s\n", why);
+  bookTransfer::finish(ok, why);
+  setCpuFrequencyMhz(CPU_MHZ);
 }
 
 static void doList(String dir) {
   dir.trim();
   if (!dir.length()) dir = "/";
-  if (!sdMount()) { Serial.println("ERR 没有 TF 卡或挂载失败"); Serial.println("END"); return; }
+  SdSession sd;
+  if (!sd.ok) { Serial.println("ERR 没有 TF 卡或挂载失败"); Serial.println("END"); return; }
   File d = SD_MMC.open(dir);
   if (!d || !d.isDirectory()) {
     Serial.println("ERR 不是目录");
@@ -128,14 +138,14 @@ static void doList(String dir) {
     for (File f = d.openNextFile(); f; f = d.openNextFile())
       Serial.printf("%s\t%s\t%lu\n", f.isDirectory() ? "D" : "F", f.name(), (unsigned long)f.size());
   }
-  sdUnmount();
   Serial.println("END");
 }
 
 static void doRemove(String path) {
   path.trim();
   if (!path.startsWith("/")) path = "/" + path;
-  if (!sdMount()) { Serial.println("ERR 没有 TF 卡或挂载失败"); return; }
+  SdSession sd;
+  if (!sd.ok) { Serial.println("ERR 没有 TF 卡或挂载失败"); return; }
   bool ok = false;
   if (SD_MMC.exists(path)) {
     File f = SD_MMC.open(path);
@@ -143,15 +153,14 @@ static void doRemove(String path) {
     f.close();
     ok = dir ? SD_MMC.rmdir(path) : SD_MMC.remove(path);
   }
-  sdUnmount();
   Serial.println(ok ? "OK" : "ERR 删不掉（不存在，或是非空目录）");
 }
 
 static void doFree() {
-  if (!sdMount()) { Serial.println("ERR 没有 TF 卡或挂载失败"); return; }
+  SdSession sd;
+  if (!sd.ok) { Serial.println("ERR 没有 TF 卡或挂载失败"); return; }
   Serial.printf("OK 容量 %llu MB，已用 %llu MB，剩余 %llu MB\n", SD_MMC.totalBytes() >> 20, SD_MMC.usedBytes() >> 20,
                 (SD_MMC.totalBytes() - SD_MMC.usedBytes()) >> 20);
-  sdUnmount();
 }
 
 // fwup <字节数> <crc32>：串口升级固件。收到的数据直接写进另一个程序区（OTA 分区），写完校验通过才切换启动分区，

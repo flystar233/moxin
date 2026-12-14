@@ -29,15 +29,13 @@ TextEnc detectEncoding(const uint8_t *p, uint32_t n, uint32_t &bomLen) {
   if (m >= 64 && zOdd > m / 8 && zEven < m / 64) return TextEnc::Utf16le;
   if (m >= 64 && zEven > m / 8 && zOdd < m / 64) return TextEnc::Utf16be;
   // UTF-8 检查：多字节序列都合法才算；样本末尾可能截断一个字，不计
-  uint32_t i = 0, multi = 0, bad = 0, end = n > 4 ? n - 4 : 0;
-  while (i < end) {
+  uint32_t i = 0, multi = 0, bad = 0;
+  while (i < n) {
     uint8_t c = p[i];
     if (c < 0x80) { i++; continue; }
-    int len = (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-    bool ok = len > 0;
-    for (int k = 1; ok && k < len; k++) ok = (p[i + k] & 0xC0) == 0x80;
-    if (ok) { multi++; i += len; }
-    else { bad++; i++; }
+    if (utf8Length(c) > n - i) break;
+    if (utf8Next((const char *)p, n, i) == '?') bad++;
+    else multi++;
   }
   if (bad == 0 || bad * 50 < multi) return TextEnc::Utf8;  // 坏字节不到 2%
   return TextEnc::Gbk;
@@ -62,12 +60,9 @@ uint32_t TextDecoder::feed(const uint8_t *p, uint32_t n, bool last) {
       uint8_t c = p[i];
       if (c < 0x80) { cp = c; i++; }
       else {
-        int len = (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
-        if (i + len > n && !last) break;  // 半个字，留到下一段
-        uint32_t j = i;
-        cp = utf8Next((const char *)p, n, j);
-        if (cp == '?' && c != '?') bad_++;
-        i = j;
+        if (!last && utf8Length(c) > n - i) break;  // 半个字，留到下一段
+        cp = utf8Next((const char *)p, n, i);
+        if (cp == '?') bad_++;
       }
     } else if (enc_ == TextEnc::Gbk) {
       uint8_t c = p[i];
@@ -81,18 +76,23 @@ uint32_t TextDecoder::feed(const uint8_t *p, uint32_t n, bool last) {
         else { cp = '?'; bad_++; i += (c == 0x80 || c == 0xFF) ? 1 : 2; }
       }
     } else {
-      if (i + 1 >= n) { if (!last) break; i = n; continue; }
+      if (i + 1 >= n) {
+        if (!last) break;
+        if (!put('?')) return start;
+        bad_++;
+        return n;
+      }
       bool le = enc_ == TextEnc::Utf16le;
       cp = le ? (p[i] | p[i + 1] << 8) : (p[i] << 8 | p[i + 1]);
       i += 2;
       if (cp >= 0xD800 && cp <= 0xDBFF) {  // 代理对
-        if (i + 1 >= n) { if (!last) { i = start; break; } cp = '?'; }
-        else {
+        if (i + 1 >= n && !last) return start;
+        if (i + 1 < n) {
           uint32_t lo = le ? (p[i] | p[i + 1] << 8) : (p[i] << 8 | p[i + 1]);
           if (lo >= 0xDC00 && lo <= 0xDFFF) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); i += 2; }
-          else { cp = '?'; bad_++; }
         }
       }
+      if (!unicodeScalar(cp)) { cp = '?'; bad_++; }
     }
     if (!put(cp)) return start;
   }

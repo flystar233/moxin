@@ -17,7 +17,6 @@ bool motionShockArm();         // 睡前配置中断并清锁存，成功才允�
 bool motionSeedTap(uint32_t now); // 确认是冲击中断，把它当作双击的第一下
 uint8_t motionPose();          // 当前已确认的姿态（Pose）
 bool motionFlat();             // 现在是否平放
-uint32_t motionPoseChangedAt();
 void motionGravity(float &top, float &keys, float &normal);  // 低通后的三个方向分量（g）
 
 // 双击后背

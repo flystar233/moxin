@@ -16,8 +16,11 @@
 #include <vector>
 
 #include "reader/import.h"
+#include "reader/chapters.h"
 #include "reader/layout.h"
 #include "reader/window.h"
+#include "text/decode.h"
+#include "text/utf8.h"
 
 bool epubInflate(const uint8_t *in, uint32_t inLen, uint8_t *out, uint32_t outLen) {
   z_stream z{};
@@ -74,6 +77,88 @@ static double ms(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// 包含常用汉字和补充平面。跨缓冲截断或续字节损坏，不能多吞下一个字符。
+static bool checkUtf8() {
+  uint32_t bom;
+  const uint8_t shortGbk[] = {0xd6, 0xd0, 0xce, 0xc4};  // 中文
+  if (detectEncoding(shortGbk, sizeof(shortGbk), bom) != TextEnc::Gbk) return false;
+  const uint8_t broken[] = {0x00, 0xdc, 'a', 0, 0x00, 0xd8, 'b', 0, 0x0a};
+  char out[32];
+  TextDecoder decoder(TextEnc::Utf16le, out, sizeof(out));
+  if (decoder.feed(broken, sizeof(broken), true) != sizeof(broken) ||
+      std::string(out, decoder.length()) != "?a?b?" || decoder.badChars() != 3) return false;
+  // 过长编码、代理码点和超过 Unicode 上限的编码，均只跳过首字节。
+  for (const char *bad : {"\xc0\x80", "\xc1\xbf", "\xe0\x80\x80", "\xed\xa0\x80",
+                          "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80"}) {
+    uint32_t i = 0;
+    if (utf8Next(bad, strlen(bad), i) != '?' || i != 1) return false;
+  }
+  for (uint32_t cp = 0; cp <= 0x10ffff; ++cp) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    char b[4];
+    const uint32_t n = utf8Encode(cp, b);
+    uint32_t i = 0;
+    if (utf8Next(b, n, i) != cp || i != n) return false;
+    for (uint32_t k = 1; k < n; ++k) {
+      i = 0;
+      if (utf8Next(b, k, i) != '?' || i != 1) return false;
+      const char keep = b[k];
+      b[k] = 'x';
+      i = 0;
+      if (utf8Next(b, n, i) != '?' || i != 1) return false;
+      b[k] = keep;
+    }
+  }
+  return true;
+}
+
+// 专门覆盖跨缓冲标题、空白尾巴和字宽表中的缺字，不能只比较页数。
+static bool checkStreaming(const Layout &layout) {
+  static uint8_t widths[65536];
+  for (uint32_t c = 0; c < 65536; ++c) widths[c] = c % 7 ? adv(c) : 0;
+  Layout fast = layout;
+  fast.widths = widths;
+  for (unsigned len : {131068u, 131072u, 131073u}) {
+    std::string text(len - 3, 'x');
+    text += "\n  第六百三十七章 结婴（上）\n";
+    for (int i = 0; i < 4500; ++i) text += "　　风起，云散。Some text (again)！\n";
+    text += "第二章 末页\n末尾一行。\n　　\n";
+    BookMeta ref;
+    importMemory(text.data(), text.size(), ref, 20000);
+    TextSpan span;
+    span.p = text.data();
+    span.len = span.total = text.size();
+    std::vector<uint32_t> expected;
+    if (!paginate(ref, layout, &span, nullptr, 0, expected)) return false;
+    for (size_t chunk : {4093u, 32768u, 65211u}) {
+      ChapterScanner scan(20000);
+      ImportPager pager(fast);
+      for (size_t p = 0; p < text.size(); p += chunk) {
+        size_t n = std::min(chunk, text.size() - p);
+        scan.feed(text.data() + p, n);
+        pager.feed(text.data() + p, n, scan.pending());
+      }
+      BookMeta done;
+      done.len = text.size();
+      scan.finish(done);
+      pager.finish(done);
+      if (pager.pages != expected || done.heads != ref.heads) return false;
+    }
+  }
+  // 标题过密，扫描结束时目录被否决，不能保留按错误标题预排的页面。
+  std::string dense;
+  for (int i = 0; i < 9000; ++i) dense += "第一章 短标题\n";
+  ChapterScanner scan(20000);
+  ImportPager pager(fast);
+  scan.feed(dense.data(), dense.size());
+  pager.feed(dense.data(), dense.size(), scan.pending());
+  BookMeta m;
+  m.len = dense.size();
+  scan.finish(m);
+  pager.finish(m);
+  return !m.ch.size() && pager.pages.empty();
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "用法：readertest 书 [输出前缀]\n"); return 2; }
   std::string path = argv[1];
@@ -85,29 +170,44 @@ int main(int argc, char **argv) {
   std::string err;
   auto t0 = std::chrono::steady_clock::now();
   bool ok;
+  Layout L;
+  L.maxWidth = 448;
+  L.linesPerPage = 25;
+  L.indentWidth = 48;
+  L.adv = adv;
+  if (!checkUtf8()) { printf("字符解码测试失败\n"); return 1; }
+  if (!checkStreaming(L)) { printf("分页边界测试失败\n"); return 1; }
+  t0 = std::chrono::steady_clock::now();
+  ImportPager streaming(L);
   if (epub) { FileEpub src(f); ok = importEpub(src, text, m, err, 20000); }
-  else { FileBytes src(f); ok = importTxt(src, text, m, err, 20000); }
+  else { FileBytes src(f); ok = importTxt(src, text, m, err, 20000, nullptr, nullptr, &streaming); }
   fclose(f);
   if (!ok) { printf("导入失败：%s\n", err.c_str()); return 1; }
   if (text.s.size() != m.len) { printf("错：正文长度 %zu 和 meta.len %u 不一致\n", text.s.size(), m.len); return 1; }
   printf("导入 %.0f ms：%s，%u 字节（写了 %d 次），%zu 章%s，%zu 标题段\n", ms(t0), m.info.c_str(), m.len, text.writes,
          m.ch.size(), m.tocFromBook ? "（书里的目录）" : "", m.heads.size());
 
-  Layout L;
-  L.maxWidth = 448;
-  L.linesPerPage = 25;
-  L.indentWidth = 48;
-  L.adv = adv;
   TextSpan whole;
   whole.p = text.s.data();
   whole.len = whole.total = m.len;
   std::vector<uint32_t> pa, pb;
   t0 = std::chrono::steady_clock::now();
-  paginate(m, L, &whole, nullptr, 0, pa);
+  if (!paginate(m, L, &whole, nullptr, 0, pa) || pa.empty()) {
+    printf("整本分页失败\n");
+    return 1;
+  }
+  if (!epub) {
+    if (streaming.pages.empty()) printf("同步分页回退到常规分页\n");
+    else if (streaming.pages != pa) { printf("同步分页不一致\n"); return 1; }
+    else printf("同步分页与整本一致，共 %zu 页\n", pa.size());
+  }
   double t1 = ms(t0);
   MemReader rd(text.s);
   t0 = std::chrono::steady_clock::now();
-  paginate(m, L, nullptr, &rd, 256 * 1024, pb);  // 设备上大书的读法（缓冲 256KB）
+  if (!paginate(m, L, nullptr, &rd, 256 * 1024, pb)) {
+    printf("分段分页失败\n");
+    return 1;
+  }
   printf("分页：整本 %zu 页 %.0f ms；分段读 %zu 页 %.0f ms（读了 %d 次）\n", pa.size(), t1, pb.size(), ms(t0), rd.reads);
   int bad = 0;
   if (pa != pb) { printf("错：两种分页结果不一样\n"); bad++; }
@@ -137,7 +237,7 @@ int main(int argc, char **argv) {
   {
     uint32_t cap = m.len / 5 < 300 * 1024 ? 300 * 1024 : m.len / 5;
     TextWindow tw(malloc);
-    tw.reset(m.len, cap);
+    tw.reset(m.len, std::min(cap, 1024u * 1024u));
     MemReader wr(text.s);
     uint64_t readBytes = 0;
     struct Counting : TextReader {

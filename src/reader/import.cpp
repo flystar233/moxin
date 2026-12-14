@@ -7,7 +7,21 @@
 #include <algorithm>
 
 #include "chapters.h"
+#include "layout.h"
 #include "text/decode.h"
+#include "text/utf8.h"
+
+uint32_t countCharacters(const char *text, uint32_t len) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < len;) {
+    uint32_t cp = utf8Next(text, len, i);
+    if (cp <= ' ' || isSpaceCp(cp) || cp == 0x85 || cp == 0x1680 ||
+        (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+        cp == 0x202F || cp == 0x205F || cp == 0xFEFF) continue;
+    ++count;
+  }
+  return count;
+}
 
 namespace {
 
@@ -15,10 +29,11 @@ namespace {
 struct TeeSink : TextSink {
   TextSink &out;
   ChapterScanner &scan;
-  uint32_t len = 0;
+  uint32_t len = 0, characters = 0;
   TeeSink(TextSink &o, ChapterScanner &s) : out(o), scan(s) {}
   bool write(const char *p, uint32_t n) override {
     scan.feed(p, n);
+    characters += countCharacters(p, n);
     len += n;
     return out.write(p, n);
   }
@@ -33,7 +48,7 @@ std::string mb(uint32_t bytes) {
 }  // namespace
 
 bool importTxt(ByteSource &src, TextSink &out, BookMeta &m, std::string &err, uint32_t maxChapters,
-               ProgressFn progress, void *ctx) {
+               ProgressFn progress, void *ctx, ImportPager *pager) {
   m.clear();
   const uint32_t raw = src.size();
   if (raw == 0) { err = "是空文件"; return false; }
@@ -56,6 +71,7 @@ bool importTxt(ByteSource &src, TextSink &out, BookMeta &m, std::string &err, ui
     pos += dec.feed(buf + pos, have - pos, last);
     if (dec.full() || last || dec.length() > OUT / 2) {  // 输出攒够了就写出去
       if (dec.length() && !tee.write(obuf, dec.length())) { ok = false; err = "正文写不进 TF 卡"; break; }
+      if (pager && dec.length()) pager->feed(obuf, dec.length(), scan.pending());
       bool wasFull = dec.full();
       dec.rewind();
       if (wasFull) continue;  // 这一段还没解完
@@ -76,19 +92,15 @@ bool importTxt(ByteSource &src, TextSink &out, BookMeta &m, std::string &err, ui
   free(buf);
   free(obuf);
   if (!ok) return false;
+  if (!tee.len) { err = "正文为空"; return false; }
   m.len = tee.len;
+  m.characters = tee.characters;
   scan.finish(m);
+  if (pager) pager->finish(m);
   m.info = std::string(textEncName(enc)) + "，" + mb(raw);
   if (dec.badChars()) m.info += "，有乱码";
   return true;
 }
-
-namespace {
-struct EpubProgress {
-  ProgressFn fn;
-  void *ctx;
-};
-}  // namespace
 
 bool importEpub(EpubSource &src, TextSink &out, BookMeta &m, std::string &err, uint32_t maxChapters,
                 ProgressFn progress, void *ctx) {
@@ -102,6 +114,7 @@ bool importEpub(EpubSource &src, TextSink &out, BookMeta &m, std::string &err, u
   if (!ok) { err = res.err.length() ? res.err : "EPUB 打不开"; return false; }
   if (res.len == 0) { err = "EPUB 里没有文字"; return false; }
   m.len = res.len;
+  m.characters = tee.characters;
   m.title = res.title;
   m.author = res.author;
   m.info = "EPUB，" + mb(src.size()) + (res.author.length() ? "，" + res.author : "");
@@ -125,5 +138,6 @@ void importMemory(const char *text, uint32_t len, BookMeta &m, uint32_t maxChapt
   ChapterScanner scan(maxChapters);
   scan.feed(text, len);
   m.len = len;
+  m.characters = countCharacters(text, len);
   scan.finish(m);
 }

@@ -8,7 +8,7 @@ struct TextSpan {
   const char *p = nullptr;
   uint32_t base = 0, len = 0, total = 0;
   uint32_t end() const { return base + len; }
-  bool covers(uint32_t a, uint32_t b) const { return a >= base && b <= base + len; }
+  bool covers(uint32_t a, uint32_t b) const { return a >= base && a <= b && b <= end(); }
 };
 
 // 从 start 开始排最多 maxLines 行，返回下一页的起点。新的一章总是从新的一页开始，标题后空一行。
@@ -20,3 +20,23 @@ uint32_t layoutPage(const TextSpan &span, const BookMeta &m, const Layout &L, ui
 // progress 可以为空
 bool paginate(const BookMeta &m, const Layout &L, const TextSpan *whole, TextReader *rd, uint32_t bufBytes,
               std::vector<uint32_t> &pages, ProgressFn progress = nullptr, void *ctx = nullptr);
+
+// TXT 导入时复用已解码的字节。遇到超长页、目录被判无效或内存不足时，
+// 丢弃预排结果，仍可走普通 paginate，不影响导入。
+class ImportPager {
+ public:
+  explicit ImportPager(const Layout &layout);
+  ~ImportPager();
+  ImportPager(const ImportPager &) = delete;
+  ImportPager &operator=(const ImportPager &) = delete;
+  void feed(const char *p, uint32_t n, const BookMeta &known);
+  void finish(const BookMeta &finalMeta);
+  std::vector<uint32_t> pages;
+ private:
+  void drain(const BookMeta &m, bool last);
+  void discard();
+  Layout layout_;
+  char *buf_ = nullptr;
+  uint32_t base_ = 0, used_ = 0, next_ = 0;
+  bool sawHeading_ = false;
+};

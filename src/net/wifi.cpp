@@ -385,8 +385,7 @@ bool startAp() {
 
 bool provStart() {
   if (s_state != PROV_OFF) return true;
-  if (tts::active()) tts::stop();  // 语音朗读也在用 Wi-Fi，先停掉
-  if (tts::active()) return false;
+  if (!tts::stop()) return false;  // 语音朗读也在用 Wi-Fi，先停掉
   if (s_syncBusy) return false;  // 后台结果由主循环处理，不能在这里阻塞等待
   setCpuFrequencyMhz(240);
   WiFi.mode(WIFI_AP_STA);

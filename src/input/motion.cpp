@@ -289,7 +289,6 @@ void motionRaw(float g[3]) { for (int i = 0; i < 3; i++) g[i] = s_raw[i]; }
 
 uint8_t motionPose() { return s_pose; }
 bool motionFlat() { return s_flat; }
-uint32_t motionPoseChangedAt() { return s_poseAt; }
 void motionGravity(float &t, float &k, float &n) { t = s_gT; k = s_gK; n = s_gN; }
 void motionSetTapAction(TapAction action) { s_tapAction = action; }
 void motionTapDebug(bool on) { s_tapDbg = on; }

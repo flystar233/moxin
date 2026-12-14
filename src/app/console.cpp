@@ -12,7 +12,7 @@
 #include "input/keys.h"
 #include "input/motion.h"
 #include "net/wifi.h"
-#include "reader/book.h"
+#include "reader/controller.h"
 #include "reader/library.h"
 #include "text/font.h"
 #include "ui/gfx.h"
@@ -195,30 +195,26 @@ static void handle(String c) {
     String text = c.substring(8);
     Serial.printf("试听：%s\n", tts::say(text) ? "开始" : ("失败：" + tts::lastError()).c_str());
   } else if (c == "tts stop") {
-    tts::stop();
-    Serial.println("已停止");
+    Serial.println(tts::stop() ? "已停止" : "正在停止朗读");
   } else if (c == "tts next") {
     Serial.println(tts::nextSentence() ? "下一句" : "没有下一句");
   } else if (c == "tts prev") {
     Serial.println(tts::prevSentence() ? "上一句" : "没有上一句");
   } else if (c.startsWith("beep")) {
-    if (tts::active()) tts::stop();
-    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
+    if (!tts::stop()) { Serial.println("ERR 正在停止朗读"); return; }
     int hz = 1000, ms = 500, vol = 30;
     sscanf(c.c_str() + 4, "%d %d %d", &hz, &ms, &vol);
     hz = constrain(hz, 50, 8000); ms = constrain(ms, 10, 10000);
     Serial.printf("[声] 单音 %d Hz %d ms 音量 %d%%%s\n", hz, ms, vol, usbPresent() && vol > 70 ? "（插着 USB，按 70% 放）" : "");
     Serial.println(audioTone(hz, ms, vol) ? "ok" : "失败");
   } else if (c.startsWith("sweep")) {
-    if (tts::active()) tts::stop();
-    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
+    if (!tts::stop()) { Serial.println("ERR 正在停止朗读"); return; }
     int vol = 30;
     sscanf(c.c_str() + 5, "%d", &vol);
     Serial.printf("[声] 扫频 100→8000 Hz 4 秒，音量 %d%%\n", vol);
     Serial.println(audioSweep(100, 8000, 4000, vol) ? "ok" : "失败");
   } else if (c.startsWith("scale")) {
-    if (tts::active()) tts::stop();
-    if (tts::active()) { Serial.println("ERR 正在停止朗读"); return; }
+    if (!tts::stop()) { Serial.println("ERR 正在停止朗读"); return; }
     int vol = 30;
     sscanf(c.c_str() + 5, "%d", &vol);
     Serial.printf("[声] 音阶 C5～C6，音量 %d%%\n", vol);
@@ -255,7 +251,7 @@ static void handle(String c) {
     const auto &b = libraryBooks();
     if (i >= 0 && i < (int)b.size()) {
       if (reader::openBook(b[i].path)) app::enterReading();
-      else Serial.printf("打不开：%s\n", bookError().c_str());
+      else Serial.printf("打不开：%s\n", reader::openError().c_str());
     }
   } else if (c == "toc") {
     const auto &ch = bookChapters();
@@ -397,8 +393,9 @@ static void handle(String c) {
     Serial.println("扫完");
   } else if (c == "info") info();
   else if (c == "cache clear") {  // 删掉卡上的阅读缓存，正在读的书马上重新导入
-    Serial.printf("删了 %d 个缓存文件\n", bookCacheClear());
-    if (bookIsOpen() && bookPath() != BUILTIN_PATH) reader::openBook(bookPath());
+    int n = reader::clearCache();
+    if (n < 0) Serial.printf("ERR %s\n", reader::openError().c_str());
+    else Serial.printf("删了 %d 个缓存文件\n", n);
     app::invalidate(Refresh::Full);
   } else if (c == "mem") {
     Serial.printf("PSRAM 空 %u / %u，内部空 %u（最大块 %u）\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),

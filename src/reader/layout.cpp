@@ -76,7 +76,7 @@ uint32_t layoutPage(const TextSpan &span, const BookMeta &m, const Layout &L, ui
     while (pos < n && t[pos] != '\n') {
       uint32_t j = pos;
       uint32_t cp = utf8Next(t, n, j);
-      int cw = L.adv(cp);
+      int cw = L.advance(cp);
       if (w + cw > avail && pos > ln.start) {
         if (!hung && isClosingPunct(cp)) {
           hung = true;
@@ -85,7 +85,7 @@ uint32_t layoutPage(const TextSpan &span, const BookMeta &m, const Layout &L, ui
           if (cp < 0x80 && isWordByte(cp)) {
             uint32_t k = pos;
             int back = 0;
-            while (k > ln.start && isWordByte((uint8_t)t[k - 1])) { k--; back += L.adv((uint8_t)t[k]); }
+            while (k > ln.start && isWordByte((uint8_t)t[k - 1])) { k--; back += L.advance((uint8_t)t[k]); }
             if (k > ln.start) { pos = k; w -= back; }
           }
           // 左引号、左括号这类不留在行尾，带到下一行
@@ -95,7 +95,7 @@ uint32_t layoutPage(const TextSpan &span, const BookMeta &m, const Layout &L, ui
           if (ps > ln.start) {
             uint32_t q = ps;
             uint32_t prev = utf8Next(t, n, q);
-            if (isOpeningPunct(prev)) { w -= L.adv(prev); pos = ps; }
+            if (isOpeningPunct(prev)) { w -= L.advance(prev); pos = ps; }
           }
           break;
         }
@@ -157,10 +157,15 @@ class Window {
   // 保证 [pos - 1, pos + need) 在缓冲里（到全书末尾为止）
   bool ensure(uint32_t pos, uint32_t need) {
     uint32_t from = pos > 0 ? pos - 1 : 0;
-    uint32_t to = pos + need < total_ ? pos + need : total_;
+    uint32_t to = pos + std::min(need, total_ - pos);
     if (span_.covers(from, to)) return true;
     if (!buf_) return true;  // 整本在内存，本来就全有
     uint32_t len = cap_ < total_ - from ? cap_ : total_ - from;
+    // 普通顺读时让下一次读卡从整块起始，超长页扩容仍须覆盖到 to。
+    if (len < total_ - from) {
+      uint32_t aligned = (from + len) & ~uint32_t(16383);
+      if (aligned >= to && aligned > from) len = aligned - from;
+    }
     uint32_t keep = 0;
     if (from >= span_.base && from < span_.end()) {  // 和现在的缓冲有重叠：挪过去，只读新的部分
       keep = span_.end() - from;
@@ -184,10 +189,79 @@ class Window {
 
 static const uint32_t LOOKAHEAD = 64 * 1024;  // 一页最多这么多字节（再多是成片的空行，退化处理）
 
+// 只在缓冲快满时搬移，保留页首前一字节供段首判定。扫描器至多暂存
+// 4096 字节未结束的行，绝不提交可能受该行标题影响的页。
+static const uint32_t IMPORT_BUFFER = 128 * 1024;
+ImportPager::ImportPager(const Layout &layout) : layout_(layout) {
+  if (layout.adv && layout.linesPerPage > 0) buf_ = (char *)malloc(IMPORT_BUFFER);
+}
+ImportPager::~ImportPager() { free(buf_); }
+
+void ImportPager::discard() {
+  free(buf_);
+  buf_ = nullptr;
+  std::vector<uint32_t>().swap(pages);
+}
+
+void ImportPager::feed(const char *p, uint32_t n, const BookMeta &known) {
+  sawHeading_ |= !known.ch.empty();
+  while (buf_ && n) {
+    if (used_ == IMPORT_BUFFER) {
+      drain(known, false);
+      if (!buf_ || used_ == IMPORT_BUFFER) { discard(); return; }
+    }
+    uint32_t take = std::min(n, IMPORT_BUFFER - used_);
+    memcpy(buf_ + used_, p, take);
+    p += take;
+    used_ += take;
+    n -= take;
+  }
+}
+
+void ImportPager::drain(const BookMeta &m, bool last) {
+  TextSpan s;
+  s.p = buf_; s.base = base_; s.len = used_;
+  s.total = last ? m.len : UINT32_MAX;
+  while (next_ < s.end()) {
+    // 末尾全空白不另开页；全空文件仍沿用原分页器的一页。
+    if (!pages.empty()) {
+      bool more = false;
+      uint32_t i = next_ - base_;
+      while (i < used_) {
+        uint32_t cp = utf8Next(buf_, used_, i);
+        if (!isSpaceCp(cp) && cp != '\n') { more = true; break; }
+      }
+      if (!more) break;
+    }
+    uint32_t end = layoutPage(s, m, layout_, next_, nullptr, layout_.linesPerPage, nullptr);
+    if (end <= next_) { discard(); return; }
+    if (!last && s.end() - end <= 4096) break;
+    pages.push_back(next_);
+    next_ = end;
+  }
+  if (!last && next_ > base_) {
+    const uint32_t drop = next_ - base_ - 1;
+    memmove(buf_, buf_ + drop, used_ - drop);
+    base_ += drop;
+    used_ -= drop;
+  }
+}
+
+void ImportPager::finish(const BookMeta &m) {
+  if (!buf_ || base_ + used_ != m.len || (sawHeading_ && m.ch.empty())) {
+    discard();
+    return;
+  }
+  drain(m, true);
+  free(buf_);
+  buf_ = nullptr;
+}
+
 bool paginate(const BookMeta &m, const Layout &L, const TextSpan *whole, TextReader *rd, uint32_t bufBytes,
               std::vector<uint32_t> &pages, ProgressFn progress, void *ctx) {
   pages.clear();
   const uint32_t total = m.len;
+  if (!L.adv || L.linesPerPage <= 0 || (!whole && !rd)) return false;
   if (!whole && bufBytes < 4 * LOOKAHEAD) bufBytes = 4 * LOOKAHEAD;
   Window win(m, whole, rd, bufBytes);
   if (!win.ok()) return false;
@@ -199,10 +273,10 @@ bool paginate(const BookMeta &m, const Layout &L, const TextSpan *whole, TextRea
     uint32_t next = layoutPage(win.span(), m, L, pos, nullptr, L.linesPerPage, nullptr);
     // 一页超过了预读的长度（大片空行）：从这页开头多读一些再排，直到这一页排完（最多放大到 8MB）
     for (uint32_t need = 2 * LOOKAHEAD; next >= win.span().end() && win.span().end() < total; need *= 2) {
-      if (need > 8u * 1024 * 1024 || !win.grow(pos, need)) break;
+      if (need > 8u * 1024 * 1024 || !win.grow(pos, need)) return false;
       next = layoutPage(win.span(), m, L, pos, nullptr, L.linesPerPage, nullptr);
     }
-    if (next <= pos) break;
+    if (next <= pos) return false;
     pos = next;
     // 剩下的只有空白就不再开新页
     uint32_t k = pos;

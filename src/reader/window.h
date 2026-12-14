@@ -8,11 +8,13 @@ class TextWindow {
  public:
   typedef void *(*AllocFn)(size_t);
   explicit TextWindow(AllocFn alloc) : alloc_(alloc) {}
+  TextWindow(const TextWindow &) = delete;
+  TextWindow &operator=(const TextWindow &) = delete;
   ~TextWindow() { release(); }
   // 换书：total = 正文长度，cap = 窗口大小（会按 total 截）
   void reset(uint32_t total, uint32_t cap);
   void release();                   // 放掉内存（以后 ensure 会重新分配）
-  // 内存不够时窗口会缩小（每次减半，最小 256KB）；返回实际大小，0 = 分不到
+  // 当前分配的窗口大小，0 表示尚未分配或分配失败。
   uint32_t capacity() const { return cap_; }
   void limit(uint32_t bytes);
   bool covers(uint32_t from, uint32_t to) const;
@@ -22,10 +24,10 @@ class TextWindow {
   bool whole() const { return span_.len && span_.base == 0 && span_.len == total_; }
 
  private:
-  bool allocate();
+  bool allocate(uint32_t bytes);
   AllocFn alloc_;
   char *buf_ = nullptr;
   uint32_t ceiling_ = 0;
-  uint32_t total_ = 0, want_ = 0, cap_ = 0;
+  uint32_t total_ = 0, cap_ = 0;
   TextSpan span_;
 };

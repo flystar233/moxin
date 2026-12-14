@@ -18,6 +18,7 @@ enum class Refresh : uint8_t { None, Partial, Full, Clean };
 
 class View {
  public:
+  enum class Root : uint8_t { None, Desk, Reader };
   virtual ~View() = default;
   virtual const char *name() const = 0;
   virtual void draw() = 0;
@@ -25,8 +26,8 @@ class View {
   virtual void onTap(runtime::TapAction) {}
   virtual void onTick() {}            // 在栈顶时每轮主循环调一次
   virtual void onShow() {}            // 成为栈顶（刚压进来，或上面的界面关掉了）
-  virtual bool isRoot() const { return false; }
-  virtual bool overlay() const { return false; }  // 画在下面那个界面之上（提示框）
+  virtual Root rootKind() const { return Root::None; }
+  bool isRoot() const { return rootKind() != Root::None; }
   virtual bool acceptsPose() const { return true; }  // false：姿态变化不切模式（校准时）
   virtual uint32_t idleMs() const { return IDLE_MENU_MS; }  // 空闲多久浅睡
   virtual int fullEvery() const { return MENU_FULL_EVERY; }  // 局刷几次后全刷一次
@@ -46,7 +47,6 @@ struct SysState {
 namespace app {
 
 struct BootInfo {
-  bool keyBoot;      // 按电源键开机（这次按压松手前不算关机）
   WakeInfo wake;     // 从深睡醒来的原因
   bool hasAcc, hasRtc, hasGauge;
 };
@@ -58,19 +58,21 @@ void loop();
 void push(View *v);                           // 接管 v 的所有权
 void pop(Refresh r = Refresh::None);          // None = 自动：回到根界面全刷，否则局刷
 void popToRoot(Refresh r = Refresh::Full);
-void replace(View *v);                        // 换掉栈顶
 View *top();
 void drawBelow(const View *self);             // 提示框：先画下面那一层
 void invalidate(Refresh r = Refresh::Partial);
-void renderNow();                             // 马上画、马上刷（不等主循环）
 
 void enterReading();                          // 手动切到阅读（不管姿态）
 void enterDesk();
 bool rootIsReader();
+bool readerVisible();                         // 正文在栈顶，未被菜单或提示遮挡
 
 // ---- 提示 ----
 void toast(const String &line1, const String &line2 = "", uint32_t ms = 1500);
 void busy(const char *msg);                   // 在当前画面中间局刷一个提示框（长操作前用）
+// 同步传书期间，主循环独占画布，只有屏幕局刷在后台执行。
+void uploadFrame(void (*draw)());
+void finishUploadFrame();
 
 // ---- 状态 ----
 const SysState &sys();

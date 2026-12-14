@@ -2,7 +2,8 @@
 
 #include <algorithm>
 
-#include "board/storage.h"
+#include "book_cache.h"
+#include "book_io.h"
 #include "config.h"
 #include "guoqinlun.h"
 #include "import.h"
@@ -10,11 +11,9 @@
 #include "library.h"
 #include "window.h"
 
-// =====================================================================
-// 状态
-// =====================================================================
 static String s_path, s_title, s_err, s_info;
 static BookMeta s_m;
+static BookStamp s_source;
 static bool s_open = false, s_builtin = false;
 static String s_base;            // 缓存文件的公共前缀 /.reader/<编号>（内置为空）
 
@@ -24,21 +23,21 @@ static TextSpan s_builtinSpan;
 static const TextSpan &curSpan() { return s_builtin ? s_builtinSpan : s_tw.span(); }
 
 static Layout s_L{};
-static bool s_paged = false;
+// 字宽表借自当前字库。换字体可能释放它，跨次绘制只保存版面和查询函数。
+static void rememberLayout(const Layout &layout) {
+  s_L = layout;
+  s_L.widths = nullptr;
+}
 static std::vector<uint32_t> s_pages;  // 每页起点（字节位置）
 static int s_page = 0;
+// 重新排版时新页首可能早于原页首。只有主动翻页、跳转才移动阅读位置。
+static uint32_t s_readingPosition = 0;
 
 static BookProgressFn s_progress = nullptr;
-
-static const char *CACHE_DIR = "/.reader";
-static const uint32_t META_MAGIC = 0x324D4B42;   // "BKM2"
-static const uint32_t PAGES_MAGIC = 0x31504B42;  // "BKP1"
-static const uint32_t IMPORT_VERSION = 1;        // 导入规则变了就加一，旧缓存自动重建
-static const uint32_t CACHE_KEEP = 30;           // 卡上最多留几本书的缓存
-
 void bookSetProgress(BookProgressFn fn) { s_progress = fn; }
+int bookCacheClear() { return bookcache::clear(s_err); }
 
-// 进度回调：最多两秒刷一次提示框（局刷本身要 0.7 秒）
+// 首次两秒提示，之后至少六秒且进度增加五个百分点才刷一次。
 struct ProgressCtx {
   const char *what;
   uint32_t lastMs;
@@ -47,7 +46,9 @@ struct ProgressCtx {
 static bool onProgress(void *p, uint32_t done, uint32_t total) {
   ProgressCtx *c = (ProgressCtx *)p;
   int pct = total ? (int)((uint64_t)done * 100 / total) : 0;
-  if (s_progress && pct != c->lastPct && millis() - c->lastMs > 2000) {
+  bool first = c->lastPct < 0;
+  if (s_progress && pct < 99 && (first || pct >= c->lastPct + 5) &&
+      millis() - c->lastMs >= (first ? 2000u : 6000u)) {
     s_progress(c->what, pct);
     c->lastMs = millis();
     c->lastPct = pct;
@@ -61,270 +62,69 @@ static bool fail(const char *why) {
   return false;
 }
 
-// =====================================================================
-// 卡上的缓存：<编号>.txt 正文、.bkm 目录信息、-<版面>.pg 分页表
-// =====================================================================
-static String cacheBase(const String &path) {
-  uint64_t h = 1469598103934665603ull;  // FNV-1a 64
-  for (size_t i = 0; i < path.length(); i++) h = (h ^ (uint8_t)path[i]) * 1099511628211ull;
-  char b[40];
-  snprintf(b, sizeof(b), "%s/%08lx%08lx", CACHE_DIR, (unsigned long)(h >> 32), (unsigned long)h);
-  return b;
-}
-
-// 原文件的指纹：大小、修改时间、开头 4KB 的哈希
-struct SrcStamp {
-  uint32_t size = 0, time = 0, hash = 0;
-  bool operator==(const SrcStamp &o) const { return size == o.size && time == o.time && hash == o.hash; }
-};
-static SrcStamp stampOf(File &f) {
-  SrcStamp s;
-  s.size = f.size();
-  s.time = (uint32_t)f.getLastWrite();
-  uint8_t b[512];
-  uint32_t h = 2166136261u, left = 4096;
-  f.seek(0);
-  while (left) {
-    int r = f.read(b, left < sizeof(b) ? left : sizeof(b));
-    if (r <= 0) break;
-    for (int i = 0; i < r; i++) h = (h ^ b[i]) * 16777619u;
-    left -= r;
-  }
-  f.seek(0);
-  s.hash = h;
-  return s;
-}
-
-// ---- 二进制读写小工具 ----
-struct Out {
-  std::string s;
-  void u8(uint8_t v) { s.push_back((char)v); }
-  void u16(uint16_t v) { s.append((const char *)&v, 2); }
-  void u32(uint32_t v) { s.append((const char *)&v, 4); }
-  void str(const std::string &v) { u32(v.size()); s.append(v); }
-};
-struct In {
-  const uint8_t *p, *e;
-  bool ok = true;
-  In(const uint8_t *begin, const uint8_t *end) : p(begin), e(end) {}
-  bool need(size_t n) { if ((size_t)(e - p) < n) ok = false; return ok; }
-  uint8_t u8() { if (!need(1)) return 0; return *p++; }
-  uint16_t u16() { uint16_t v = 0; if (need(2)) { memcpy(&v, p, 2); p += 2; } return v; }
-  uint32_t u32() { uint32_t v = 0; if (need(4)) { memcpy(&v, p, 4); p += 4; } return v; }
-  std::string str() {
-    uint32_t n = u32();
-    if (!need(n)) return "";
-    std::string v((const char *)p, n);
-    p += n;
-    return v;
-  }
-};
-
-static bool writeFile(const String &path, const std::string &data) {
-  File f = SD_MMC.open(path, FILE_WRITE);
-  if (!f) return false;
-  bool ok = f.write((const uint8_t *)data.data(), data.size()) == data.size();
-  f.close();
-  return ok;
-}
-
-static bool saveMeta(const String &base, const String &src, const SrcStamp &st, const BookMeta &m) {
-  Out o;
-  o.u32(META_MAGIC);
-  o.u32(IMPORT_VERSION);
-  o.u32(st.size);
-  o.u32(st.time);
-  o.u32(st.hash);
-  o.str(src.c_str());  // 原文件路径放前面：清缓存时只读开头就知道是哪本书
-  o.u32(m.len);
-  o.u8(m.tocFromBook);
-  o.str(m.title);
-  o.str(m.author);
-  o.str(m.info);
-  o.u32(m.ch.size());
-  for (auto &c : m.ch) { o.u32(c.off); o.u32(c.tOff); o.u16(c.tLen); }
-  o.str(m.titles);
-  o.u32(m.heads.size());
-  for (uint32_t h : m.heads) o.u32(h);
-  return writeFile(base + ".bkm", o.s);
-}
-
-static bool loadMeta(const String &base, const SrcStamp &st, BookMeta &m) {
-  uint32_t len = 0;
-  uint8_t *buf = sdReadAll(base + ".bkm", len, 8 * 1024 * 1024);
-  if (!buf) return false;
-  In in{buf, buf + len};
-  bool ok = in.u32() == META_MAGIC && in.u32() == IMPORT_VERSION;
-  SrcStamp s;
-  s.size = in.u32();
-  s.time = in.u32();
-  s.hash = in.u32();
-  ok = ok && s == st;
-  if (ok) {
-    m.clear();
-    in.str();  // 原文件路径
-    m.len = in.u32();
-    m.tocFromBook = in.u8();
-    m.title = in.str();
-    m.author = in.str();
-    m.info = in.str();
-    uint32_t n = in.u32();
-    if (in.need((size_t)n * 10)) {
-      m.ch.resize(n);
-      for (auto &c : m.ch) { c.off = in.u32(); c.tOff = in.u32(); c.tLen = in.u16(); }
-    }
-    m.titles = in.str();
-    n = in.u32();
-    if (in.need((size_t)n * 4)) {
-      m.heads.resize(n);
-      for (auto &h : m.heads) h = in.u32();
-    }
-    ok = in.ok;
-  }
-  free(buf);
-  if (!ok) return false;
-  File t = SD_MMC.open(base + ".txt");  // 正文还在、长度对得上
-  ok = t && t.size() == m.len;
-  if (t) t.close();
-  return ok;
-}
-
-static String pagesPath(const Layout &L) {
-  char b[16];
-  snprintf(b, sizeof(b), "-%08lx.pg", (unsigned long)L.signature());
-  return s_base + b;
-}
-
-static bool loadPages(const Layout &L) {
-  uint32_t len = 0;
-  uint8_t *buf = sdReadAll(pagesPath(L), len, 4 * 1024 * 1024);
-  if (!buf) return false;
-  In in{buf, buf + len};
-  bool ok = in.u32() == PAGES_MAGIC && in.u32() == s_m.len && in.u32() == L.signature();
-  uint32_t n = in.u32();
-  ok = ok && n > 0 && in.need((size_t)n * 4);
-  if (ok) {
-    s_pages.resize(n);
-    memcpy(s_pages.data(), in.p, (size_t)n * 4);
-  }
-  free(buf);
-  return ok;
-}
-
-static void savePages(const Layout &L) {
-  Out o;
-  o.u32(PAGES_MAGIC);
-  o.u32(s_m.len);
-  o.u32(L.signature());
-  o.u32(s_pages.size());
-  o.s.append((const char *)s_pages.data(), s_pages.size() * 4);
-  if (!writeFile(pagesPath(L), o.s)) Serial.println("[书] 分页表存不进卡");
-}
-
-// 删掉一本书的全部缓存（base = /.reader/<编号>）
-static int removeCache(const String &base) {
-  int n = 0;
-  String name = base.substring(base.lastIndexOf('/') + 1);
-  for (auto &e : sdList(CACHE_DIR, 2000))
-    if (!e.dir && e.name.startsWith(name) && SD_MMC.remove(e.path)) n++;
-  return n;
-}
-
-// 缓存太多了：按最近打开的顺序，删掉最久没读的书的缓存
-static void trimCache() {
-  std::vector<std::pair<uint32_t, String>> books;  // (最近打开的序号, base)
-  for (auto &e : sdList(CACHE_DIR, 2000)) {
-    if (e.dir || !e.name.endsWith(".bkm")) continue;
-    File f = SD_MMC.open(e.path);
-    uint8_t head[600];
-    int r = f ? f.read(head, sizeof(head)) : 0;
-    if (f) f.close();
-    In in{head, head + (r > 0 ? r : 0)};
-    in.u32(); in.u32(); in.u32(); in.u32(); in.u32();
-    String src = in.str().c_str();
-    books.push_back({in.ok ? libraryRecentSeq(src) : 0, e.path.substring(0, e.path.length() - 4)});
-  }
-  if (books.size() <= CACHE_KEEP) return;
-  std::sort(books.begin(), books.end(), [](const std::pair<uint32_t, String> &a, const std::pair<uint32_t, String> &b) { return a.first < b.first; });
-  for (size_t i = 0; i + CACHE_KEEP < books.size(); i++) {
-    if (books[i].second == s_base) continue;
-    Serial.printf("[书] 缓存太多，删掉 %s\n", books[i].second.c_str());
-    removeCache(books[i].second);
-  }
-}
-
-int bookCacheClear() {
-  SdSession sd;
-  if (!sd.ok) return 0;
-  int n = 0;
-  for (auto &e : sdList(CACHE_DIR, 2000))
-    if (!e.dir && SD_MMC.remove(e.path)) n++;
-  return n;
-}
-
-// ---- 导入 ----
-struct FileSink : TextSink {
-  File &f;
-  explicit FileSink(File &file) : f(file) {}
-  bool write(const char *p, uint32_t n) override { return f.write((const uint8_t *)p, n) == n; }
-};
-struct FileBytes : ByteSource {
-  File &f;
-  explicit FileBytes(File &file) : f(file) {}
-  uint32_t size() override { return f.size(); }
-  int read(uint8_t *buf, uint32_t n) override { return f.read(buf, n); }
-};
-struct FileEpub : EpubSource {
-  File &f;
-  explicit FileEpub(File &file) : f(file) {}
-  uint32_t size() override { return f.size(); }
-  bool read(uint32_t off, void *buf, uint32_t n) override { return f.seek(off) && f.read((uint8_t *)buf, n) == (int)n; }
-};
-struct FileText : TextReader {
-  File &f;
-  explicit FileText(File &file) : f(file) {}
-  bool read(uint32_t off, char *buf, uint32_t n) override { return f.seek(off) && f.read((uint8_t *)buf, n) == (int)n; }
-};
-
 static bool isEpubPath(const String &p) {
   String l = p;
   l.toLowerCase();
   return l.endsWith(".epub");
 }
 
-static bool importBook(const String &path, File &src, const String &base, const SrcStamp &st, BookMeta &m) {
+static bool importBook(const String &path, File &src, const String &base, const BookStamp &st, BookMeta &m,
+                       const Layout &layout, std::vector<uint32_t> &firstPages) {
   uint32_t t0 = millis();
-  SD_MMC.mkdir(CACHE_DIR);
-  removeCache(base);  // 旧的正文、分页表都作废
+  SD_MMC.mkdir(bookcache::CACHE_DIR);
+  bookcache::removeBook(base);  // 旧的正文、分页表都作废
   String tmp = base + ".tmp";
   File o = SD_MMC.open(tmp, FILE_WRITE);
   if (!o) return fail("卡上建不了缓存文件（卡满了？）");
-  FileSink sink(o);
+  bookio::FileSink sink(o);
   ProgressCtx pc{"正在导入", millis(), -1};
   std::string err;
   bool ok;
   if (isEpubPath(path)) {
-    FileEpub in(src);
+    bookio::FileEpub in(src);
     ok = importEpub(in, sink, m, err, CHAPTER_MAX, onProgress, &pc);
   } else {
-    FileBytes in(src);
-    ok = importTxt(in, sink, m, err, CHAPTER_MAX, onProgress, &pc);
+    bookio::FileBytes in(src);
+    ImportPager pager(layout);
+    ok = importTxt(in, sink, m, err, CHAPTER_MAX, onProgress, &pc, &pager);
+    if (ok) firstPages.swap(pager.pages);
+  }
+  if (ok && !sink.flush()) {
+    ok = false;
+    err = "缓存正文写入不完整";
   }
   o.close();
+  if (ok) {
+    File check = SD_MMC.open(tmp);
+    ok = check && check.size() == m.len;
+    if (!ok) err = "缓存正文写入不完整";
+  }
   if (!ok) {
     SD_MMC.remove(tmp);
     s_err = err.c_str();
     Serial.printf("[书] 导入失败：%s\n", err.c_str());
     return false;
   }
-  if (!SD_MMC.rename(tmp, base + ".txt") || !saveMeta(base, path, st, m)) {
-    removeCache(base);
+  if (!SD_MMC.rename(tmp, base + ".txt") || !bookcache::saveMeta(base, path, st, m)) {
+    bookcache::removeBook(base);
     return fail("缓存写不进卡（卡满了？）");
   }
   Serial.printf("[书] 导入 %s：%s → %lu 字节，%u 章（%s），%lu ms\n", path.c_str(), m.info.c_str(), (unsigned long)m.len,
                 (unsigned)m.ch.size(), m.tocFromBook ? "书里的目录" : "按标题认", (unsigned long)(millis() - t0));
   return true;
 }
+
+// 打开和查看详情共用导入流程。成功后仅 bookOpen 会把结果接管为在读书。
+struct PreparedBook {
+  BookMeta meta;
+  std::vector<uint32_t> pages;
+  bool cached = false;
+
+  bool load(File &src, const String &path, const String &base, const BookStamp &stamp, const Layout &layout) {
+    cached = bookcache::loadMeta(base, path, stamp, meta);
+    return cached || importBook(path, src, base, stamp, meta, layout, pages);
+  }
+};
 
 // =====================================================================
 // 窗口
@@ -334,32 +134,13 @@ void bookSpeechMode(bool active) {
   if (s_open && !s_builtin) s_tw.limit(active ? 256u * 1024 : BOOK_WINDOW_MAX);
 }
 
-// 从卡上的缓存正文读：真要读时才挂卡、开文件
-struct SdText : TextReader {
-  const String path;
-  SdSession *sd = nullptr;
-  File f;
-  bool used = false;
-  explicit SdText(const String &p) : path(p) {}
-  ~SdText() {
-    if (f) f.close();
-    delete sd;
-  }
-  bool read(uint32_t off, char *buf, uint32_t n) override {
-    if (!used) {
-      used = true;
-      sd = new SdSession();
-      if (sd->ok) f = SD_MMC.open(path);
-    }
-    return f && f.seek(off) && f.read((uint8_t *)buf, n) == (int)n;
-  }
-};
-
 // 保证正文 [from, to) 在窗口里
 static bool ensureWindow(uint32_t from, uint32_t to) {
   if (s_builtin || s_tw.covers(from, to)) return true;
   uint32_t t0 = millis();
-  SdText rd(s_base + ".txt");
+  SdSession sd;
+  if (!sd.ok) return fail("无法读取 TF 卡");
+  bookio::SdText rd(s_base + ".txt");
   if (!s_tw.ensure(from, to, rd)) {
     s_err = s_tw.capacity() ? "读不了卡上的缓存" : "内存不够";
     Serial.printf("[书] 窗口取不到：%s\n", s_err.c_str());
@@ -376,9 +157,14 @@ static bool ensureWindow(uint32_t from, uint32_t to) {
 // =====================================================================
 static void closeBook() {
   s_tw.reset(0, 0);
-  s_open = s_builtin = s_paged = false;
+  s_open = s_builtin = false;
+  s_err = "";
   s_pages.clear();
   s_m.clear();
+  s_source = {};
+  s_path = s_title = s_info = "";
+  s_page = 0;
+  s_readingPosition = 0;
   s_base = "";
 }
 
@@ -389,46 +175,48 @@ static void openBuiltin() {
   s_builtinSpan.base = 0;
   s_builtinSpan.len = s_builtinSpan.total = s_m.len;
   s_path = BUILTIN_PATH;
+  s_readingPosition = std::min(progressLoad(s_path), s_m.len);
   s_title = GUOQINLUN_TITLE;
   s_info = "内置文章";
   s_open = s_builtin = true;
 }
 
-// 打开书时（读卡、转码、解 EPUB）CPU 开到 240MHz，完了恢复
-struct CpuBoost {
-  uint32_t old;
-  CpuBoost() : old(getCpuFrequencyMhz()) { setCpuFrequencyMhz(240); }
-  ~CpuBoost() { setCpuFrequencyMhz(old); }
-};
-
-bool bookOpen(const String &path) {
+bool bookOpen(const String &path, const Layout &layout) {
   if (path == BUILTIN_PATH) { openBuiltin(); return true; }
-  CpuBoost boost;
+  bookio::CpuBoost boost;
   uint32_t t0 = millis();
   SdSession sd;
   if (!sd.ok) return fail("没有 TF 卡");
   File f = SD_MMC.open(path);
   if (!f || f.isDirectory()) return fail("找不到这个文件");
   if (f.size() == 0) return fail("是空文件");
-  const String base = cacheBase(path);
-  const SrcStamp st = stampOf(f);
-  BookMeta m;
-  bool cached = loadMeta(base, st, m);
-  if (!cached && !importBook(path, f, base, st, m)) return false;
+  const String base = bookcache::baseFor(path);
+  const BookStamp st = bookio::stampOf(f);
+  PreparedBook book;
+  if (!book.load(f, path, base, st, layout)) return false;
   f.close();
 
   closeBook();
-  s_m = std::move(m);
+  s_m = std::move(book.meta);
+  s_source = st;
   s_base = base;
   s_path = path;
   s_title = s_m.title.length() ? String(s_m.title.c_str()) : titleFromPath(path);
   s_info = s_m.info.c_str();
-  s_err = "";
   s_open = true;
   s_tw.reset(s_m.len, BOOK_WINDOW_MAX);
-  if (!cached) trimCache();
+  s_readingPosition = std::min(progressLoad(path), s_m.len);
+  if (!book.pages.empty()) {
+    s_pages.swap(book.pages);
+    rememberLayout(layout);
+    s_page = bookPageOf(s_readingPosition);
+    bookcache::savePages(s_base, s_m.len, layout, s_pages);
+    Serial.printf("[书] 《%s》%d 页（导入同步分页），当前第 %d 页\n",
+                  s_title.c_str(), (int)s_pages.size(), s_page + 1);
+  }
+  if (!book.cached) bookcache::trim(s_base);
   Serial.printf("[书] 打开 %s：%s，%lu 字节，%u 章，%s，%lu ms\n", path.c_str(), s_info.c_str(), (unsigned long)s_m.len,
-                (unsigned)s_m.ch.size(), cached ? "用缓存" : "新导入", (unsigned long)(millis() - t0));
+                (unsigned)s_m.ch.size(), book.cached ? "用缓存" : "新导入", (unsigned long)(millis() - t0));
   return true;
 }
 
@@ -438,6 +226,137 @@ String bookTitle() { return s_title; }
 String bookError() { return s_err; }
 String bookInfo() { return s_info; }
 uint32_t bookSize() { return s_m.len; }
+String bookAuthor() { return s_builtin ? GUOQINLUN_AUTHOR : s_m.author.c_str(); }
+uint32_t bookFileSize() { return s_builtin ? s_m.len : s_source.size; }
+uint32_t bookCharacterCount() { return bookcache::characterCount(s_base, s_m); }
+
+static bool listedBook(const String &path) {
+  for (const auto &book : libraryBooks())
+    if (book.path == path) return true;
+  return false;
+}
+
+bool bookSelect(const String &path, BookSelection &target) {
+  target = BookSelection();
+  target.current = s_open && path == s_path;
+  if (path == BUILTIN_PATH) {
+    target.source.size = strlen(GUOQINLUN_TEXT);
+  } else if (target.current) {
+    target.source = s_source;
+  } else {
+    if (!listedBook(path)) return fail("书库已变更，请重新选择");
+    SdSession sd;
+    if (!sd.ok) return fail("无法读取 TF 卡");
+    File f = SD_MMC.open(path);
+    if (!f || f.isDirectory()) return fail("找不到这个文件");
+    target.source = bookio::stampOf(f);
+  }
+  target.path = path;
+  return true;
+}
+
+static bool validSelection(const BookSelection &target) {
+  if (!target.path.length()) return false;
+  if (target.current) return s_open && s_path == target.path && (s_builtin || target.source == s_source);
+  return (!s_open || s_path != target.path) && (target.path == BUILTIN_PATH || listedBook(target.path));
+}
+
+// 在读书和书库详情共用同一条分段分页路径。调用方持有 SdSession。
+static bool paginateFile(const String &base, const BookMeta &meta, const Layout &layout, std::vector<uint32_t> &pages) {
+  File f = SD_MMC.open(base + ".txt");
+  if (!f || f.size() != meta.len) return false;
+  bookio::FileText rd(f);
+  ProgressCtx pc{"正在排版", millis(), -1};
+  return paginate(meta, layout, nullptr, &rd, 256 * 1024, pages, onProgress, &pc);
+}
+
+bool bookDescribe(const BookSelection &target, const Layout &layout, BookDetails &info) {
+  if (!validSelection(target)) return fail("书库已变更，请重新选择");
+  info = BookDetails();
+  if (target.current) {
+    info.title = bookTitle();
+    info.author = bookAuthor();
+    info.characters = bookCharacterCount();
+    info.chapters = s_m.ch.size();
+    info.pages = bookPageCount();
+    info.page = bookPage() + 1;
+    info.permille = bookPermille();
+    return true;
+  }
+  const String &path = target.path;
+  const bool builtin = path == BUILTIN_PATH;
+  const String base = builtin ? String() : bookcache::baseFor(path);
+  bookio::CpuBoost boost;
+  SdSession sd(!builtin);
+  if (!sd.ok) return fail("无法读取 TF 卡");
+  PreparedBook book;
+  auto &meta = book.meta;
+  auto &pages = book.pages;
+  if (builtin) {
+    importMemory(GUOQINLUN_TEXT, strlen(GUOQINLUN_TEXT), meta, CHAPTER_MAX);
+    meta.author = GUOQINLUN_AUTHOR;
+    TextSpan span;
+    span.p = GUOQINLUN_TEXT;
+    span.len = span.total = meta.len;
+    if (!paginate(meta, layout, &span, nullptr, 0, pages)) return fail("排版失败");
+  } else {
+    File f = SD_MMC.open(path);
+    if (!f || f.isDirectory() || !(bookio::stampOf(f) == target.source)) return fail("文件已更改，请重新选择");
+    if (!f.size()) return fail("是空文件");
+    if (!book.load(f, path, base, target.source, layout)) return false;
+    f.close();
+    if (!book.cached || !bookcache::loadPages(base, meta.len, layout, pages)) {
+      if (pages.empty() && !paginateFile(base, meta, layout, pages)) return fail("排版失败");
+      bookcache::savePages(base, meta.len, layout, pages);
+    }
+    if (!book.cached) bookcache::trim(s_base);
+  }
+  info.title = meta.title.empty() ? titleFromPath(path) : String(meta.title.c_str());
+  info.author = meta.author.c_str();
+  info.characters = bookcache::characterCount(base, meta);
+  info.chapters = meta.ch.size();
+  info.pages = pages.size();
+  info.page = std::upper_bound(pages.begin(), pages.end(), progressLoad(path)) - pages.begin();
+  info.permille = progressPermille(path);
+  return true;
+}
+
+bool bookDeleteCurrent(const String &confirmedPath) {
+  if (!s_open || s_builtin || !s_base.length() || confirmedPath != s_path) {
+    s_err = "当前书籍已变更或不可删除";
+    return false;
+  }
+  BookSelection target;
+  return bookSelect(confirmedPath, target) && bookDeleteSelected(target);
+}
+
+bool bookDeleteSelected(const BookSelection &target) {
+  const String &path = target.path;
+  if (path == BUILTIN_PATH || !validSelection(target)) {
+    s_err = "书籍已变更或不可删除";
+    return false;
+  }
+  SdSession sd;
+  if (!sd.ok) { s_err = "无法读取 TF 卡"; return false; }
+  // 传书可能已覆盖同名文件，不能按旧页面上的信息删除新书。
+  File f = SD_MMC.open(path);
+  if (!f || f.isDirectory() || !(bookio::stampOf(f) == target.source)) {
+    s_err = "文件不存在或已更改，请重新打开";
+    return false;
+  }
+  f.close();
+  if (!SD_MMC.remove(path)) {
+    s_err = "无法删除原文件，请检查 TF 卡";
+    return false;
+  }
+  // 原文件已删除，不能再回到旧阅读页或让延迟保存重建进度。
+  bool cacheOk = bookcache::removeBook(bookcache::baseFor(path));
+  bool historyOk = libraryForget(path);
+  if (target.current) closeBook();
+  s_err = cacheOk && historyOk ? "" : "部分缓存或阅读记录未清除";
+  return true;
+}
+
 const std::vector<Chapter> &bookChapters() { return s_m.ch; }
 
 const char *bookSpan(uint32_t off, uint32_t len) {
@@ -449,11 +368,9 @@ const char *bookSpan(uint32_t off, uint32_t len) {
 const char *bookTextAt(uint32_t off, uint32_t len) {
   if (!s_open || off >= s_m.len || len == 0) return nullptr;
   if (len > s_m.len - off) len = s_m.len - off;
-  // 多要一点：找句子要往后看标点，排版的最后一行也要看行尾后面那个字
-  if (!ensureWindow(off, off + len + 256)) return nullptr;
-  const TextSpan &s = curSpan();
-  if (!s.covers(off, off + len)) return nullptr;
-  return s.p + (off - s.base);
+  const uint32_t end = off + len;
+  if (!ensureWindow(off, end + std::min(256u, s_m.len - end))) return nullptr;
+  return bookSpan(off, len);
 }
 
 int bookChapterAt(uint32_t off) {
@@ -472,56 +389,50 @@ String bookChapterTitle(int i) {
 // 分页
 // =====================================================================
 void bookPaginate(const Layout &L, uint32_t keepOffset) {
-  s_L = L;
-  s_pages.clear();
-  s_paged = false;
   if (!s_open) return;
+  s_pages.clear();
+  s_page = 0;
+  s_readingPosition = std::min(keepOffset, s_m.len);
   uint32_t t0 = millis();
-  bool fromCache = false;
-  if (!s_builtin) {
-    SdSession sd;
-    fromCache = sd.ok && loadPages(L);
-  }
+  // 查分页表、顺读正文、保存新表共用一次挂载，内置文章不通电。
+  SdSession sd(!s_builtin);
+  const bool fromCache = !s_builtin && sd.ok && bookcache::loadPages(s_base, s_m.len, L, s_pages);
   if (!fromCache) {
-    CpuBoost boost;
-    ProgressCtx pc{"正在排版", millis(), -1};
-    bool whole = s_builtin || s_tw.whole();
+    bookio::CpuBoost boost;
     bool ok;
-    if (whole) {
+    if (s_builtin || s_tw.whole()) {
+      ProgressCtx pc{"正在排版", millis(), -1};
       ok = paginate(s_m, L, &curSpan(), nullptr, 0, s_pages, onProgress, &pc);
     } else {
-      // 大书：从卡上一段一段读着排。先把窗口放掉，腾出内存给分页缓冲，排完再按需要取回来
       s_tw.release();
-      SdSession sd;
-      File f = sd.ok ? SD_MMC.open(s_base + ".txt") : File();
-      FileText rd(f);
-      ok = f && paginate(s_m, L, nullptr, &rd, 256 * 1024, s_pages, onProgress, &pc);
-      if (f) f.close();
+      ok = sd.ok && paginateFile(s_base, s_m, L, s_pages);
     }
     if (!ok || s_pages.empty()) {
-      Serial.println("[书] 分页失败");
-      s_pages.assign(1, 0);
-    } else if (!s_builtin) {
-      SdSession sd;
-      if (sd.ok) savePages(L);
+      // 半张页表不能用于跳转或保存进度。保留字节位置，下次绘制时可以重试。
+      s_pages.clear();
+      fail("排版失败，请检查 TF 卡");
+      return;
+    } else if (!s_builtin && sd.ok) {
+      bookcache::savePages(s_base, s_m.len, L, s_pages);
     }
   }
-  s_paged = true;
-  s_page = bookPageOf(keepOffset);
+  rememberLayout(L);
+  s_err = "";
+  s_page = bookPageOf(s_readingPosition);
   Serial.printf("[书] 《%s》%d 页（%s），%lu ms，当前第 %d 页\n", s_title.c_str(), (int)s_pages.size(),
                 fromCache ? "分页表缓存" : "重新排版", (unsigned long)(millis() - t0), s_page + 1);
 }
 
-bool bookPaginatedWith(const Layout &L) { return s_paged && s_L == L; }
+bool bookPaginatedWith(const Layout &L) { return !s_pages.empty() && s_L == L; }
 int bookPageCount() { return s_pages.size(); }
 int bookPage() { return s_page; }
 
 void bookSetPage(int p) {
-  if (s_pages.empty()) { s_page = 0; return; }
-  s_page = constrain(p, 0, (int)s_pages.size() - 1);
+  if (s_pages.empty()) return;
+  int page = constrain(p, 0, (int)s_pages.size() - 1);
+  if (page != s_page) s_readingPosition = s_pages[page];
+  s_page = page;
 }
-
-uint32_t bookPageStart(int p) { return (p >= 0 && p < (int)s_pages.size()) ? s_pages[p] : 0; }
 
 int bookPageOf(uint32_t off) {
   auto it = std::upper_bound(s_pages.begin(), s_pages.end(), off);
@@ -529,7 +440,8 @@ int bookPageOf(uint32_t off) {
   return p < 0 ? 0 : p;
 }
 
-uint32_t bookOffset() { return bookPageStart(s_page); }
+uint32_t bookOffset() { return s_pages.empty() ? s_readingPosition : s_pages[s_page]; }
+uint32_t bookReadingPosition() { return s_readingPosition; }
 
 int bookPermille() {
   if (s_pages.size() <= 1 || s_page >= (int)s_pages.size() - 1) return s_pages.empty() ? 0 : 1000;
@@ -540,7 +452,7 @@ int bookPageLines(int p, TextLine *out, int maxLines) {
   if (p < 0 || p >= (int)s_pages.size()) return 0;
   // 这一页（到下一页起点）再往后 4KB 要在窗口里：排版要看到行尾后面那个字
   uint32_t start = s_pages[p], end = p + 1 < (int)s_pages.size() ? s_pages[p + 1] : s_m.len;
-  if (!ensureWindow(start > 0 ? start - 1 : 0, end + 4096)) return 0;
+  if (!ensureWindow(start > 0 ? start - 1 : 0, end + std::min(4096u, s_m.len - end))) return -1;
   int cnt = 0;
   layoutPage(curSpan(), s_m, s_L, start, out, maxLines, &cnt);
   return cnt;

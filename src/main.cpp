@@ -12,6 +12,8 @@
 //   ui/       画图和各个界面
 //   app/      界面栈、刷新策略、省电、串口命令
 //   core/     设置、串口传文件
+//   net/      配网、传输、对时和在线升级
+//   voice/    朗读、分句、网络合成和音频播放
 #include <Arduino.h>
 
 #include "app/app.h"
@@ -80,7 +82,7 @@ void setup() {
                 __TIME__, hasRtc ? "OK" : "无", hasGauge ? "OK" : "无", fast ? "按需" : co2 ? "OK" : "未安装", hasAcc ? "OK" : "无");
 
   keysBegin(keyBoot || (wake.reason == WAKE_KEY && wake.pin == PIN_PWR_KEY_N));
-  app::begin({keyBoot, wake, hasAcc, hasRtc, hasGauge});
+  app::begin({wake, hasAcc, hasRtc, hasGauge});
   if (wake.reason == WAKE_NONE) consoleHelp();
   setCpuFrequencyMhz(CPU_MHZ);
 }

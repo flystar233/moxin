@@ -14,7 +14,7 @@ static const char *WEEK[] = {"日", "一", "二", "三", "四", "五", "六"};
 class DeskView : public View {
  public:
   const char *name() const override { return "desk"; }
-  bool isRoot() const override { return true; }
+  Root rootKind() const override { return Root::Desk; }
   uint32_t idleMs() const override { return IDLE_DESK_MS; }
   int fullEvery() const override { return DESK_FULL_EVERY; }
   void onShow() override { minute_ = app::sys().timeOk ? app::sys().now.minute : -1; }

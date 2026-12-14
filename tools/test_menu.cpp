@@ -3,8 +3,50 @@
 #include <cstdio>
 #include <initializer_list>
 #include "ui/menu_logic.h"
+#include "ui/toc_index.h"
+#include "ui/transfer_progress.h"
 using namespace menu;
 int main() {
+  assert(transfer::percent(0,0) == -1 && transfer::percent(101,100) == -1);
+  assert(transfer::percent(0,100) == 0 && transfer::percent(1,4) == 25);
+  assert(transfer::percent(3000000000u,4000000000u) == 75);
+  assert(transfer::percent(100,100) == 99);
+  transfer::Cadence progress{0,0};
+  assert(!progress.due(499,50,100) && !progress.due(600,100,100));
+  assert(progress.due(600,50,100) && !progress.due(5599,70,100));
+  assert(progress.due(5600,70,100) && !progress.due(10600,71,100));
+  assert(progress.due(20600,71,100) && !progress.due(40000,71,100));
+  assert(!progress.due(26000,98,100) && progress.due(35600,99,100));
+  transfer::Cadence unknown{UINT32_MAX - 300,0};
+  assert(!unknown.due(50,4096,0) && unknown.due(201,8192,0));
+  uint32_t suffix=0;
+  const char *heading="第六百三十七章 结婴（上）";
+  assert(toc::number(heading,&suffix)==637 && !strcmp(heading+suffix," 结婴（上）"));
+  assert(toc::number("第２４４６章")==2446);
+  assert(toc::number("第两千零八回")==2008);
+  assert(toc::number("第十二卷")==0 && toc::number("序言")==0);
+  assert(toc::number("第123456789123章")==0);
+  std::vector<toc::Range> big, small;
+  auto numbered=[](int i) { return i; }; // 卷名 + 第 1 至 2446 章
+  toc::split(big,0,2447,100,numbered);
+  assert(big.size()==25 && big[6].contains(637) && big[6].low==601 && big[6].high==700);
+  toc::split(small,big[6].first,big[6].end,10,numbered);
+  assert(small.size()==10 && small[3].contains(637) && small[3].low==631 && small[3].high==640);
+  for (int pattern=0; pattern<3; ++pattern) {
+    auto num=[pattern](int i) { return pattern==0 ? 0 : pattern==1 ? i%87 : i%113==0 ? 0 : i/2+1; };
+    toc::split(big,0,2463,100,num);
+    int next=0;
+    for (const auto &range : big) {
+      assert(range.first==next && range.contains(next));
+      toc::split(small,range.first,range.end,10,num);
+      for (const auto &part : small) {
+        assert(part.first==next && part.end>part.first && part.end-part.first<=15);
+        next=part.end;
+      }
+      assert(next==range.end);
+    }
+    assert(next==2463);
+  }
   assert(move(0, -1, 8, 6, false) == 7);
   assert(move(7, 1, 8, 6, false) == 0);
   assert(move(3, 1, 13, 6, true) == 9);

@@ -480,14 +480,12 @@ SynthResult flashSynth(const String &text, const Params &p, speech::PcmSink &sin
   esp_http_client_close(h);
   esp_http_client_cleanup(h);
 
-  r.stopped = stopped;
   sp.flushNow();
   bool downloaded = false;
   if (!stopped && !err.length() && !sp.sawAudio()) {
     String u = findUrl(raw);
     if (u.length()) {
-      Serial.printf("[朗读] 服务端返回的是音频网址，下载 %s\n", u.c_str());
-      downloaded = false;
+      Serial.println("[朗读] 下载服务端返回的音频");
       // 走 http 下载
       esp_http_client_config_t cfg2 = baseConfig(u.c_str());
       cfg2.timeout_ms = 15000;
@@ -497,17 +495,17 @@ SynthResult flashSynth(const String &text, const Params &p, speech::PcmSink &sin
         if (esp_http_client_get_status_code(h2) == 200) {
           downloaded = true;
           char b2[1024];
-          for (;;) {
-            if (*stop) break;
+          while (!*stop) {
             int n = esp_http_client_read(h2, b2, sizeof(b2));
             if (n <= 0) break;
             sp.feedPcm((const uint8_t *)b2, n);
           }
         }
         esp_http_client_close(h2);
-        esp_http_client_cleanup(h2);
       }
-      if (!downloaded && *stop) stopped = true;
+      // 初始化已分配资源，连接失败也要释放。
+      if (h2) esp_http_client_cleanup(h2);
+      if (*stop) stopped = true;
     } else {
       err = "服务没有返回声音";
     }
@@ -517,8 +515,6 @@ SynthResult flashSynth(const String &text, const Params &p, speech::PcmSink &sin
   if (sp.wavRate() && sp.wavRate() != TTS_RATE) {
     Serial.printf("[朗读] 注意：服务端 WAV 是 %u Hz，按 %d Hz 播（可能变调）\n", sp.wavRate(), TTS_RATE);
   }
-  r.bytes = sp.bytes();
-  r.stopped = stopped;
   r.error = err;
   r.ok = !stopped && !err.length() && sp.sawAudio();
   return r;
@@ -635,9 +631,7 @@ SynthResult Client::speakEdge(const String &text, const Params &p, speech::PcmSi
   if (mp3) mp3->flush();  // 把最后几帧解完
   sp.flushNow();
   sp.finish();
-  r.bytes = sp.bytes();
-  r.stopped = *stop;
-  if (r.stopped) {
+  if (*stop) {
     up_ = false;
     close();
     return r;

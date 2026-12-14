@@ -24,7 +24,7 @@ static bool isUnit(uint32_t cp) {
 }
 
 // 整行（去掉首尾空白）不长，并且像"第十二章 xxx""Chapter 3""序章""番外"
-bool isChapterHeading(const char *p, uint32_t n) {
+static bool isChapterHeading(const char *p, uint32_t n) {
   if (n == 0 || n > 90) return false;
   uint32_t i = 0;
   uint32_t cp = utf8Next(p, n, i);
@@ -74,7 +74,7 @@ void ChapterScanner::feed(const char *p, uint32_t n) {
 }
 
 void ChapterScanner::endLine() {
-  if (!lineLong_ && ch_.size() < max_ && !line_.empty()) {
+  if (!lineLong_ && tmp_.ch.size() < max_ && !line_.empty()) {
     const char *t = line_.data();
     uint32_t le = line_.size(), s = 0;
     while (s < le) {  // 去掉行首空白
@@ -88,7 +88,10 @@ void ChapterScanner::endLine() {
       else if (e >= s + 3 && memcmp(t + e - 3, "\xE3\x80\x80", 3) == 0) e -= 3;
       else break;
     }
-    if (e > s && isChapterHeading(t + s, e - s)) tmp_.addChapter(lineStart_ + s, t + s, e - s);
+    if (e > s && isChapterHeading(t + s, e - s)) {
+      tmp_.addChapter(lineStart_ + s, t + s, e - s);
+      tmp_.heads.push_back(lineStart_ + s);
+    }
   }
   line_.clear();
   lineLong_ = false;
@@ -99,8 +102,8 @@ void ChapterScanner::finish(BookMeta &m) {
   m.ch.clear();
   m.titles.clear();
   m.heads.clear();
-  if (!ch_.empty() && pos_ / ch_.size() < 400) return;  // 太密了，不算
-  m.ch = tmp_.ch;
-  m.titles = tmp_.titles;
-  for (auto &c : m.ch) m.heads.push_back(c.off);
+  if (!tmp_.ch.empty() && pos_ / tmp_.ch.size() < 400) return;  // 太密了，不算
+  m.ch.swap(tmp_.ch);
+  m.titles.swap(tmp_.titles);
+  m.heads.swap(tmp_.heads);
 }

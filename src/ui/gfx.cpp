@@ -439,6 +439,7 @@ int bodyAscent() {
   return u8g2.getFontAscent();
 }
 
+const uint8_t *bodyAdvances() { return s_body.loaded() ? s_body.advanceTable() : nullptr; }
 int bodyAdvance(uint32_t cp) {
   if (s_body.loaded()) {
     int a = s_body.advance(cp);

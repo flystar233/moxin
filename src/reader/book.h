@@ -12,14 +12,36 @@
 
 #include "text_types.h"
 
-bool bookOpen(const String &path);  // BUILTIN_PATH = 内置文章；失败时原来的书不动
+bool bookOpen(const String &path, const Layout &layout);  // 导入 TXT 时按当前版面同步分页
 bool bookIsOpen();
 void bookSpeechMode(bool active);
 String bookPath();
 String bookTitle();
-String bookError();                 // 最近一次打开失败的原因
+String bookError();                 // 打开或删除失败的原因，删除成功时可能有清理提示
 String bookInfo();                  // 编码、大小，给"关于"和串口用
 uint32_t bookSize();                // 正文总字节数
+String bookAuthor();
+uint32_t bookFileSize();            // 原书文件字节数
+uint32_t bookCharacterCount();      // 不计空白，含标点，旧缓存读失败返回 UINT32_MAX
+// 调用前须停止朗读。只删除确认过且仍打开的原书，成功后关闭本书。
+bool bookDeleteCurrent(const String &confirmedPath);
+
+// 按路径和原文件指纹绑定书库操作，不保存会随重排变化的下标。
+struct BookSelection {
+  String path;
+  BookStamp source;
+  bool current = false;
+};
+struct BookDetails {
+  String title, author;
+  uint32_t characters = 0;
+  int chapters = 0, page = 0, pages = 0, permille = -1;
+};
+bool bookSelect(const String &path, BookSelection &target);
+// 查看时仅使用独立的目录和分页表，不切书、不写进度。
+bool bookDescribe(const BookSelection &target, const Layout &layout, BookDetails &info);
+// 删除在读书前由调用方停止朗读，其他书不影响当前阅读和朗读。
+bool bookDeleteSelected(const BookSelection &target);
 
 // 正文里 [off, off + len) 这一段（只在 bookPageLines 刚排过的那一页范围内保证有效）
 const char *bookSpan(uint32_t off, uint32_t len);
@@ -37,15 +59,15 @@ bool bookPaginatedWith(const Layout &L);
 int bookPageCount();
 int bookPage();
 void bookSetPage(int p);            // 越界截到首页 / 末页
-uint32_t bookPageStart(int p);
 int bookPageOf(uint32_t off);
 uint32_t bookOffset();              // 当前页起点
+uint32_t bookReadingPosition();     // 保存、换版面时使用，连续换字号不向前漂移
 int bookPermille();                 // 读到千分之几
-int bookPageLines(int p, TextLine *out, int maxLines);
+int bookPageLines(int p, TextLine *out, int maxLines);  // 读卡失败返回 -1
 
 // 导入、排版这种要几秒的事，过程中报进度（界面画个提示框）。what = "正在导入" / "正在排版"
 typedef void (*BookProgressFn)(const char *what, int percent);
 void bookSetProgress(BookProgressFn fn);
 
-// 删掉卡上的阅读缓存（全部重新导入）；返回删了几个文件
+// 删掉卡上的阅读缓存（全部重新导入）；返回删了几个文件，失败返回 -1
 int bookCacheClear();
