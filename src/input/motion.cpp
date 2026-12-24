@@ -247,20 +247,28 @@ uint32_t motionTapWaitMs(uint32_t now) {
 // 高通只作用于中断，姿态和软件双击仍读原始数据。
 bool motionShockArm() {
   const int threshold = constrain((int)(SHOCK_WAKE_G / 0.032f + 0.5f), 1, 127);
-  if (s_shockThreshold != threshold) {
-    if (!writeChecked(0x25, 0x00) || !writeChecked(0x21, 0x01) ||
-        !writeChecked(0x32, threshold) || !writeChecked(0x33, 0x00) ||
-        !writeChecked(0x30, 0x3F) || !writeChecked(0x24, 0x08) ||
-        !writeChecked(0x25, 0x40)) return false;
-    s_shockThreshold = threshold;
-  }
-  uint8_t v;
-  if (!regRead(ADDR_ACC, 0x26, &v, 1) || !regRead(ADDR_ACC, 0x31, &v, 1)) {
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (s_shockThreshold != threshold) {
+      if (!writeChecked(0x25, 0x00) || !writeChecked(0x21, 0x01) ||
+          !writeChecked(0x32, threshold) || !writeChecked(0x33, 0x00) ||
+          !writeChecked(0x30, 0x3F) || !writeChecked(0x24, 0x08) ||
+          !writeChecked(0x25, 0x40)) {
+        s_shockThreshold = 0;
+        return false;
+      }
+      s_shockThreshold = threshold;
+    }
+    uint8_t v;
+    if (!regRead(ADDR_ACC, 0x26, &v, 1) || !regRead(ADDR_ACC, 0x31, &v, 1)) {
+      s_shockThreshold = 0;
+      return false;
+    }
+    delay(3);
+    if (digitalRead(PIN_ACC_INT2) == LOW) return true;
+    // 锁存没清掉（INT2 仍为高）：下一轮重写配置再清一次，仍不行就放弃本次敲击唤醒
     s_shockThreshold = 0;
-    return false;
   }
-  delay(3);
-  return digitalRead(PIN_ACC_INT2) == LOW;
+  return false;
 }
 
 // GPIO 唤醒后确认中断源，记下第一下并清锁存。硬件只知道冲击达到门限，不知道峰值。

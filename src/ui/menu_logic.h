@@ -99,7 +99,7 @@ inline bool confirm(bool yes, bool cancel) { return yes && !cancel; }
 // 自定义分钟数插入常用档位；0 表示关闭自动深睡。
 inline std::vector<int> sleepTimes(int current) {
   std::vector<int> steps;
-  for (int minutes : {5,10,30,60}) {
+  for (int minutes : {2,5,10,30,60}) {
     if (current>0 && current<minutes) steps.push_back(current);
     if (current<=minutes) current=0;
     steps.push_back(minutes);

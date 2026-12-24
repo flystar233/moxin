@@ -1,5 +1,6 @@
 #include "internal.h"
 
+#include "board/sensors.h"
 #include "board/storage.h"
 #include "core/ota.h"
 #include "core/settings.h"
@@ -94,14 +95,24 @@ static void lightSleep() {
     motionPause(false);
     return;
   }
+  bool shockArmed = false;
   if (shock) {
     uint32_t now = millis();
     uint32_t wait = bootInfo().hasAcc ? motionTapWaitMs(now) : 0;
-    if (wait || !bootInfo().hasAcc || !motionShockArm()) {
-      // 第一击还在配对窗口内，或唤醒源没准备好时，保持软件采样。
+    if (wait) {
+      // 第一击还在配对窗口内，保持软件采样等第二下。
       motionPause(false);
-      s_awakeUntil = wait ? now + wait : millis() + TAP_WAIT_AFTER_SHOCK_MS;
+      s_awakeUntil = now + wait;
       return;
+    }
+    shockArmed = bootInfo().hasAcc && motionShockArm();
+    if (!shockArmed) {
+      // 准备失败也不能一直清醒：退化为无敲击浅睡（按键 / 定时仍能唤醒），下次醒来重试。
+      static uint32_t lastLog = 0;
+      if (millis() - lastLog > 10000) {
+        lastLog = millis();
+        Serial.println("[睡] 敲击唤醒准备失败，本次按无敲击浅睡");
+      }
     }
   }
 
@@ -110,9 +121,9 @@ static void lightSleep() {
     else wakePin(p, GPIO_INTR_LOW_LEVEL);
   }
   if (!usb) wakePin(PIN_USB_PRES, GPIO_INTR_HIGH_LEVEL); else gpio_wakeup_disable((gpio_num_t)PIN_USB_PRES);
-  if (shock) wakePin(PIN_ACC_INT2, GPIO_INTR_HIGH_LEVEL); else gpio_wakeup_disable((gpio_num_t)PIN_ACC_INT2);
+  if (shockArmed) wakePin(PIN_ACC_INT2, GPIO_INTR_HIGH_LEVEL); else gpio_wakeup_disable((gpio_num_t)PIN_ACC_INT2);
   esp_sleep_enable_gpio_wakeup();
-  esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_TICK_MS * 1000);
+  esp_sleep_enable_timer_wakeup((uint64_t)(readerVisible() ? SLEEP_TICK_READ_MS : SLEEP_TICK_MS) * 1000);
 
   Serial.flush();
   uint32_t t0 = millis();
@@ -126,7 +137,7 @@ static void lightSleep() {
   if (why == ESP_SLEEP_WAKEUP_TIMER) {
     s_st.byTimer++;
     s_awakeUntil = t1 + TICK_AWAKE_MS;           // 只醒一下：让姿态任务采几次样、主循环看看分钟
-  } else if (why == ESP_SLEEP_WAKEUP_GPIO && shock && motionSeedTap(t1)) {
+  } else if (why == ESP_SLEEP_WAKEUP_GPIO && shockArmed && motionSeedTap(t1)) {
     s_st.byShock++;
     s_awakeUntil = t1 + TAP_WAIT_AFTER_SHOCK_MS;
   } else if (usbPresent() && !usb) {
@@ -162,6 +173,7 @@ static void enterDeepSleep(uint32_t wakeSec) {
   retained.regime = true;
   if (bootInfo().hasAcc) motionLowPower();
   ampOff();
+  gaugeSleep();  // 电量计深睡期间约 0.5µA（醒来 gaugeBegin() 会重新唤醒）
   ota::confirm("深睡");  // 没确认就深睡，醒来时 bootloader 会当成没跑稳而退回旧版
   powerDeepSleep(wakeSec * 1000, true, true);
 }

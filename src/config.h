@@ -94,7 +94,7 @@
 #define TAP_THR_DEFAULT     0.60f  // 起跳门限：这个采样超过它、上一个采样低于它的一半才算一次敲击
 #define TAP_RING_MS         150    // 敲击后这么久内是余振，不再判断
 #define TAP_GAP_MIN_MS      150    // 两次敲击的最小间隔（11-13 装壳实测手敲双击 170～235ms，180 会丢；不低于 TAP_RING_MS）
-#define TAP_GAP_MAX_MS      600    // 两次敲击的最大间隔
+#define TAP_GAP_MAX_MS      400    // 两次敲击的最大间隔（手敲双击实测 170~235ms）
 #define TAP_LOCKOUT_MS      450    // 触发后这么久内不再识别（11-13：连续翻页节奏约 1.1 秒，700 会吞掉下一次的第一下）
 #define TAP_SHAKE_COUNT     4      // TAP_SHAKE_WINDOW_MS 内起跳超过这么多次 = 在甩 / 走路
 #define TAP_SHAKE_WINDOW_MS 1200
@@ -112,13 +112,14 @@
 
 // ---------------- 省电 ----------------
 // 浅睡：插着 USB 不睡（串口调试、烧录）；用电池时空闲这么久就浅睡，按键 / 敲击 / 插 USB / 定时器叫醒
-#define IDLE_READ_MS        3000   // 阅读界面：翻完页 3 秒没动作就睡（敲击能把它叫醒）
+#define IDLE_READ_MS        1500   // 阅读界面：翻完页 1.5 秒没动作就睡（敲击能把它叫醒）
 #define IDLE_DESK_MS        2000   // 桌面界面
 #define IDLE_MENU_MS        15000  // 菜单里多等一会
 #define SLEEP_TICK_MS       2000   // 浅睡时每 2 秒醒一下：看姿态有没有变、桌面要不要更新分钟
+#define SLEEP_TICK_READ_MS  4000   // 阅读界面不需要分钟更新，tick 放宽到 4 秒省电
 #define TICK_AWAKE_MS       30     // 定时醒来后保持清醒多久（够姿态任务采几次样）
 #define SHOCK_WAKE_G        0.60f  // 敲击唤醒门限（加速度计高通后的冲击，单位 g）
-#define TAP_WAIT_AFTER_SHOCK_MS 800  // 被敲醒后等第二下的时间
+#define TAP_WAIT_AFTER_SHOCK_MS 500  // 被敲醒后等第二下的时间（略大于 TAP_GAP_MAX_MS）
 #define CPU_MHZ             80     // 不联网时 80MHz 够用，比 240MHz 省一半多
 // 深睡：用电池时这么多分钟没有操作就深睡（设置里可改，0 = 不深睡）。
 // 阅读界面深睡后按键叫醒，从卡上重读书接着翻。桌面标准档每 10 分钟唤醒更新时钟和环境。

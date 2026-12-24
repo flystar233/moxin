@@ -58,6 +58,8 @@ void powerDeepSleep(uint32_t wakeMs, bool keys, bool usb) {
   holdLevel(PIN_AMP_CTRL, 0);
   holdLevel(EPD_PIN_CS, 1);
   holdLevel(EPD_PIN_RST, 1);
+  // 屏 SPI 控制线也锁到空闲电平，避免深睡时浮空扰动屏控制器
+  for (int p : {EPD_PIN_MOSI, EPD_PIN_SCK, EPD_PIN_DC}) holdLevel(p, 0);
   gpio_deep_sleep_hold_en();
 
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
@@ -80,7 +82,8 @@ void powerDeepSleep(uint32_t wakeMs, bool keys, bool usb) {
 
 void powerReleaseHolds() {
   gpio_deep_sleep_hold_dis();
-  for (int p : {PIN_SD_PWR, PIN_SD_CLK, PIN_SD_CMD, PIN_SD_D0, PIN_AMP_CTRL, EPD_PIN_CS, EPD_PIN_RST})
+  for (int p : {PIN_SD_PWR, PIN_SD_CLK, PIN_SD_CMD, PIN_SD_D0, PIN_AMP_CTRL, EPD_PIN_CS, EPD_PIN_RST,
+                EPD_PIN_MOSI, EPD_PIN_SCK, EPD_PIN_DC})
     gpio_hold_dis((gpio_num_t)p);
   sdPower(false);
   ampOff();
