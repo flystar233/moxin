@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,6 +32,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0;
     background: var(--bg);
@@ -53,7 +54,7 @@
   .pill {
     margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
     padding: 7px 13px; border-radius: 999px; background: var(--card);
-    border: 1px solid var(--line); font-size: 13px; color: var(--muted); white-space: nowrap;
+    border: 1px solid var(--line); font-size: 13px; color: var(--muted);
   }
   .pill i { width: 8px; height: 8px; border-radius: 50%; background: #c9a227; flex: none; }
   .pill.ok i { background: var(--accent); }
@@ -93,6 +94,12 @@
   .btn:hover { border-color: var(--muted); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
   .btn.primary:hover { filter: brightness(1.05); }
+  button:disabled, .btn:has(input:disabled) { opacity: .55; cursor: default; }
+  .drop.waiting { border: 1px solid var(--line); }
+  .waiting svg { stroke: var(--accent); }
+  #connect { padding: 9px 24px; font-weight: 600; }
+  #notice { color: var(--danger); margin: 0 0 16px; font-size: 14px; overflow-wrap: anywhere; }
+  #notice:empty { display: none; }
   .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; }
   .covers { list-style: none; margin: 0; padding: 2px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 12px; }
   .book { perspective: 900px; }
@@ -188,26 +195,37 @@
       <div class="mark">墨</div>
       <div>
         <h1>墨芯 · 传书</h1>
-        <p class="tag">USB 直连，不用 Wi-Fi</p>
+        <p class="tag" id="tag">USB 直连，不用 Wi-Fi</p>
       </div>
     </div>
-    <div class="pill" id="pill"><i></i><span id="pillText">正在连接设备…</span></div>
+    <div class="pill" id="pill" role="status"><i></i><span id="pillText">正在连接设备…</span></div>
   </header>
+  <p id="notice" role="alert"></p>
 
   <div class="grid">
     <div class="col">
       <section class="card drop" id="drop">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" stroke-linecap="round"/>
-        </svg>
-        <h2>把文件拖到这里</h2>
-        <p class="hint">TXT / EPUB 进 <code>/books</code>，字库 <code>.efnt</code> 进 <code>/fonts</code></p>
-        <div class="drops">
-          <label class="btn primary">选择书<input id="pickBook" type="file" multiple accept=".txt,.epub" hidden></label>
-          <label class="btn">选择字库<input id="pickFont" type="file" accept=".efnt" hidden></label>
+        <div id="connectBox" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 9V3h10v6M9.8 5.5v1M14.2 5.5v1M5 9h14v4a5 5 0 0 1-5 5h-4a5 5 0 0 1-5-5zM12 18v4"/>
+          </svg>
+          <h2>连接墨芯阅读器</h2>
+          <p class="hint" id="connectHint">用 USB 数据线接好已开机的墨芯，再选择它的串口。</p>
+          <div class="drops"><button class="btn primary" id="connect">选择串口</button></div>
         </div>
-        <p class="hint small">设备要插着 USB；传输时别拔线，浅睡会自动重试。</p>
+        <div id="uploadBox">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" stroke-linecap="round"/>
+          </svg>
+          <h2>把文件拖到这里</h2>
+          <p class="hint">TXT / EPUB 进 <code>/books</code>，字库 <code>.efnt</code> 进 <code>/fonts</code></p>
+          <div class="drops">
+            <label class="btn primary">选择书<input id="pickBook" type="file" multiple accept=".txt,.epub" hidden></label>
+            <label class="btn">选择字库<input id="pickFont" type="file" accept=".efnt" hidden></label>
+          </div>
+          <p class="hint small">传输时请保持页面打开，等设备提示保存成功后再拔线。</p>
+        </div>
       </section>
 
       <section class="card">
@@ -217,7 +235,7 @@
           <button class="ghost" id="clearDone">清除已完成</button>
         </div>
         <ul class="list" id="queue"></ul>
-        <div class="empty" id="qEmpty">还没有文件，拖一个进来</div>
+        <div class="empty" id="qEmpty">暂无传输任务</div>
       </section>
     </div>
 
@@ -226,6 +244,7 @@
         <div class="cardHead">
           <h2>设备</h2>
           <button class="ghost" id="refresh">刷新</button>
+          <button class="ghost" style="margin-left:0" id="disconnect" hidden>断开连接</button>
         </div>
         <div class="metaRow"><span>串口</span><b id="port">—</b></div>
         <div class="storage">
@@ -248,9 +267,189 @@
     </div>
   </div>
 
-  <footer>墨芯阅读器 · 传书走 USB 串口，和 <code>tools/tfcard.py</code> 同一套协议</footer>
+  <footer id="footer">墨芯阅读器 · 传书走 USB 串口，和 <code>tools/tfcard.py</code> 同一套协议</footer>
 </div>
 
+<script id="web-serial">
+// 直接打开 HTML 时使用。命令和应答格式见 src/core/xfer.cpp。
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const utf8 = new TextEncoder();
+const blockSize = 16384;
+const crcTable = Uint32Array.from({length: 256}, (_, c) => {
+  for (let i = 0; i < 8; i++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0);
+  return c;
+});
+
+// 先算整本书的 CRC，再按固件要求逐块传送。两遍都只缓存 1 MiB。
+async function* chunks(file) {
+  const size = 1024 * 1024;
+  for (let i = 0; i < file.size; i += size) {
+    let buffer;
+    try {
+      buffer = await file.slice(i, i + size).arrayBuffer();
+    } catch {
+      // 如果设备已切到二进制接收状态，不能继续发下一条命令。
+      throw new LinkError('无法读取文件，请检查文件是否被移动或修改，然后重新连接。');
+    }
+    yield new Uint8Array(buffer);
+  }
+}
+
+async function checksum(file) {
+  let crc = 0xffffffff;
+  for await (const chunk of chunks(file)) {
+    for (const b of chunk) crc = (crc >>> 8) ^ crcTable[(crc ^ b) & 255];
+  }
+  return ((~crc) >>> 0).toString(16).padStart(8, '0');
+}
+
+class LinkError extends Error {}
+
+// 超时后必须关闭本次连接，不能把迟到的 ACK 当成下一块的确认。
+async function timed(operation, ms) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new LinkError('设备没有回应，请唤醒墨芯并重新选择串口。')), ms);
+    });
+    return await Promise.race([operation, timeout]);
+  } catch (error) {
+    if (error instanceof LinkError) throw error;
+    throw new LinkError('串口连接中断，请检查 USB 数据线并重新连接。');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function devicePath(dir, name) {
+  if (!['/books', '/fonts'].includes(dir) || !name.trim() || name.includes('..') ||
+      /[\\/\x00-\x1f:*?"<>|]/.test(name)) throw new Error('文件名含有不支持的字符，请重命名。');
+  return dir + '/' + name;
+}
+
+class MoxinSerial {
+  constructor(port) {
+    this.port = port;
+    this.decoder = new TextDecoder();
+    this.buffer = '';
+  }
+
+  async open() {
+    try {
+      await this.port.open({baudRate: 115200, bufferSize: 65536});
+    } catch {
+      throw new LinkError('打不开串口。请关闭串口监视器、其他传书窗口或正在运行的 usbput.py，再试一次。');
+    }
+    this.opened = true;
+    await this.port.setSignals({dataTerminalReady: false, requestToSend: false});
+    this.reader = this.port.readable.getReader();
+    this.writer = this.port.writable.getWriter();
+    for (let i = 0; i < 2; i++) {
+      await this.command('');
+      await delay(200);
+    }
+  }
+
+  async close() {
+    if (!this.opened) return;
+    this.opened = false;
+    if (this.reader) {
+      await this.reader.cancel().catch(() => {});
+      this.reader.releaseLock();
+    }
+    if (this.writer) {
+      await this.writer.abort().catch(() => {});
+      this.writer.releaseLock();
+    }
+    await this.port.close().catch(() => {});
+  }
+
+  command(text) {
+    const bytes = utf8.encode(text + '\r\n');
+    // consolePoll 最多接收 400 字节，中文文件名按 UTF-8 字节数计算。
+    if (bytes.length > 402) throw new Error('文件名过长，请缩短后再试。');
+    return timed(this.writer.write(bytes), 10000);
+  }
+
+  // 一次读取可能只含半个汉字，也可能同时包含最后的 ACK 和整行 OK。
+  async next(deadline) {
+    for (;;) {
+      const end = this.buffer.search(/[\n\x06]/);
+      if (end >= 0) {
+        const value = this.buffer[end] === '\x06' ? '\x06' : this.buffer.slice(0, end).replace(/\r$/, '');
+        this.buffer = this.buffer.slice(end + 1);
+        return value;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0 || this.buffer.length > 65536) throw new LinkError('未收到有效应答，请确认选择了墨芯的串口。');
+      const {done, value} = await timed(this.reader.read(), remaining);
+      if (done) throw new LinkError('USB 连接已断开。');
+      this.buffer += this.decoder.decode(value, {stream: true});
+    }
+  }
+
+  async wait(pattern, ms = 15000) {
+    const deadline = performance.now() + ms;
+    for (;;) {
+      const line = await this.next(deadline);
+      if (/^ERR( |$)/.test(line)) throw new Error(line.slice(4) || '设备拒绝了这次操作');
+      const match = pattern.exec(line);
+      if (match) return match;
+    }
+  }
+
+  async info() {
+    await this.command('fdf');
+    const [, total, used] = await this.wait(/^OK 容量\s*(\d+) MB，已用\s*(\d+) MB，剩余\s*\d+ MB$/, 10000);
+    const {usbVendorId, usbProductId} = this.port.getInfo();
+    const hex = n => n.toString(16).padStart(4, '0').toUpperCase();
+    const port = usbVendorId && usbProductId ? 'USB ' + hex(usbVendorId) + ':' + hex(usbProductId) : 'USB 串口';
+    return {port, total: Number(total), used: Number(used)};
+  }
+
+  async list(dir) {
+    await this.command('fls ' + dir);
+    const items = [];
+    const deadline = performance.now() + 15000;
+    let error = '';
+    for (;;) {
+      const line = await this.next(deadline);
+      // 空卡上的目录在首次传书时才会创建。固件报错后仍会发 END。
+      if (line === 'END') break;
+      if (line.startsWith('ERR ')) error = line.slice(4);
+      const fields = /^F\t([^\t]+)\t(\d+)$/.exec(line);
+      if (fields) items.push({name: fields[1], size: Number(fields[2])});
+    }
+    if (error && error !== '不是目录') throw new Error(error);
+    return items;
+  }
+
+  async remove(dir, name) {
+    await this.command('frm ' + devicePath(dir, name));
+    await this.wait(/^OK$/);
+  }
+
+  async upload(file, dir, progress) {
+    const path = devicePath(dir, file.name);
+    if (!file.size || file.size > 0xffffffff) throw new Error('无法传输空文件或超过 4 GB 的文件。');
+    const crc = await checksum(file);
+    await this.command('fput ' + path + ' ' + file.size + ' ' + crc);
+    await this.wait(/^READY$/, 20000);
+    let sent = 0;
+    for await (const chunk of chunks(file)) {
+      for (let i = 0; i < chunk.length; i += blockSize) {
+        const block = chunk.subarray(i, i + blockSize);
+        await timed(this.writer.write(block), 15000);
+        await this.wait(/^\x06$/);
+        sent += block.length;
+        progress(sent);
+      }
+    }
+    const [, actual] = await this.wait(/^OK ([a-f0-9]{8})(?: |$)/i, 40000);
+    if (actual.toLowerCase() !== crc) throw new Error('设备返回的 CRC 不一致，请重新传输。');
+  }
+}
+</script>
 <script>
 const $ = id => document.getElementById(id);
 const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB'
@@ -265,49 +464,143 @@ function badge(ext) {
   return d;
 }
 
-async function info() {
-  const pill = $('pill'), text = $('pillText');
-  const friendly = e => /PermissionError|拒绝访问|Access is denied/i.test(e) ? '串口被占用（先关掉串口监视器或另一个传书窗口）'
-    : /could not open|FileNotFound|找不到|No such file/i.test(e) ? '没找到设备（插着 USB 吗？）'
-    : e;
+// 保留由 usbput.py 打开的旧入口。本地文件从不调用这些接口。
+async function request(path, options) {
+  let response;
   try {
-    const j = await (await fetch('/api/info')).json();
-    $('port').textContent = j.port || '未连接';
-    if (j.error) {
-      pill.className = 'pill bad';
-      text.textContent = friendly(j.error);
-      pill.title = j.error;
-    } else {
-      pill.className = 'pill ok';
-      text.textContent = '已连接' + (j.busy ? ' · 忙' : '');
-      pill.title = '';
+    response = await fetch('/api/' + path, options);
+  } catch {
+    throw new Error('本机服务没响应。可直接用 Chrome 或 Edge 打开 usbput_page.html。');
+  }
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    const error = data.error || data.msg || '操作失败';
+    if (/PermissionError|拒绝访问|Access is denied/i.test(error)) throw new Error('串口被占用，请关闭其他传书窗口或串口监视器。');
+    throw new Error(error);
+  }
+  return data;
+}
+
+const server = {
+  info: () => request('info'),
+  async list(dir) {
+    return (await request('list?dir=' + encodeURIComponent(dir))).items;
+  },
+  remove: (dir, name) => request('delete?path=' + encodeURIComponent(dir + '/' + name), {method: 'POST'}),
+  async upload(file, dir, progress) {
+    const path = 'upload?name=' + encodeURIComponent(file.name) + '&dir=' + encodeURIComponent(dir);
+    const {id} = await request(path, {method: 'POST', body: file});
+    for (;;) {
+      await delay(300);
+      const task = await request('progress?id=' + encodeURIComponent(id));
+      if (task.state === 'done') return;
+      if (task.state !== 'sending') throw new Error(task.msg || '传输失败');
+      progress(task.sent);
     }
-    if (j.total) {
-      const used = j.used, total = j.total;
-      $('storageText').textContent = used + ' / ' + total + ' MB';
-      $('storageBar').style.width = Math.min(100, used / total * 100) + '%';
-    } else {
-      $('storageText').textContent = '—';
-      $('storageBar').style.width = '0%';
-    }
-  } catch (e) {
-    pill.className = 'pill bad';
-    text.textContent = '本机服务没响应';
+  }
+};
+
+const offline = location.protocol === 'file:';
+let device = offline ? null : server;
+let busy = false;
+let DIR = '/books';
+
+function status(text, state = '') {
+  $('pill').className = 'pill ' + state;
+  $('pillText').textContent = text;
+}
+
+function controls() {
+  $('connectBox').hidden = !!device;
+  $('uploadBox').hidden = !device;
+  $('drop').classList.toggle('waiting', !device);
+  $('connect').disabled = busy || !navigator.serial?.requestPort;
+  $('disconnect').hidden = !offline || !device;
+  for (const el of document.querySelectorAll('#refresh, #disconnect, .tab, .del, .x, .retry, input[type=file]')) {
+    el.disabled = !device || busy;
   }
 }
 
-let DIR = '/books';
+async function disconnect() {
+  const old = device;
+  device = null;
+  $('port').textContent = '—';
+  $('storageText').textContent = '—';
+  $('storageBar').style.width = '0%';
+  $('items').replaceChildren();
+  $('listCount').textContent = '0';
+  $('listEmpty').hidden = false;
+  $('listEmpty').textContent = '连接后可查看设备中的文件';
+  status('未连接');
+  if (old) await old.close();
+}
+
+// 文件流、刷新和删除共用一条串口，同一时间只能执行一个操作。
+async function run(action) {
+  if (busy) return;
+  busy = true;
+  controls();
+  $('notice').textContent = '';
+  try {
+    await action();
+  } catch (error) {
+    if (offline && error instanceof LinkError) await disconnect();
+    if (error.name !== 'NotFoundError' || device) {
+      $('notice').textContent = error.name === 'SecurityError' ? '浏览器未允许访问串口，请检查权限后重试。' : error.message;
+      status(device && offline ? '操作失败' : '连接失败', 'bad');
+    } else {
+      status('未连接');
+    }
+  } finally {
+    busy = false;
+    controls();
+  }
+}
+
+function displayInfo({port, total, used, busy}) {
+  $('port').textContent = port || '未连接';
+  if (busy) {
+    status('设备忙');
+    return;
+  }
+  $('storageText').textContent = total ? used + ' / ' + total + ' MB' : '—';
+  $('storageBar').style.width = (total ? Math.min(100, used / total * 100) : 0) + '%';
+  status('已连接', 'ok');
+}
+
+async function connect() {
+  const serial = new MoxinSerial(await navigator.serial.requestPort());
+  status('正在连接…');
+  try {
+    await serial.open();
+    displayInfo(await serial.info());
+    device = serial;
+  } catch (error) {
+    await serial.close();
+    throw error;
+  }
+  await loadList();
+}
+
+async function refresh() {
+  const info = await device.info();
+  displayInfo(info);
+  await loadList();
+  if (info.busy) displayInfo(await device.info());
+}
 
 function deleteItem(dir, name) {
   if (!confirm('从设备删除 ' + name + '？')) return;
-  fetch('/api/delete?path=' + encodeURIComponent(dir + '/' + name), { method: 'POST' })
-    .then(() => { loadList(); info(); });
+  run(async () => {
+    await device.remove(dir, name);
+    await refresh();
+  });
 }
 
 function renderCovers(ul, items) {
   const frag = document.createDocumentFragment();
   for (const it of items) {
-    const wrap = document.createElement('div');
+    const wrap = document.createElement('li');
     wrap.className = 'book';
     const cover = document.createElement('div');
     cover.className = 'cover';
@@ -318,7 +611,8 @@ function renderCovers(ul, items) {
     m.className = 'm';
     m.textContent = fmtSize(it.size);
     const x = document.createElement('button');
-    x.className = 'x'; x.textContent = '×'; x.title = '删除';
+    x.className = 'x'; x.textContent = '×'; x.title = '删除 ' + it.name;
+    x.setAttribute('aria-label', x.title);
     x.onclick = () => deleteItem('/books', it.name);
     cover.append(t, m, x);
     wrap.append(cover);
@@ -347,28 +641,30 @@ function renderRows(ul, items) {
 
 async function loadList() {
   const ul = $('items'), empty = $('listEmpty');
+  ul.replaceChildren();
+  $('listCount').textContent = '0';
+  empty.hidden = false;
+  empty.textContent = '正在读取…';
   try {
-    const j = await (await fetch('/api/list?dir=' + encodeURIComponent(DIR))).json();
-    ul.innerHTML = '';
-    $('listCount').textContent = (j.items || []).length;
-    if (!j.items || !j.items.length) { empty.style.display = 'block'; return; }
-    empty.style.display = 'none';
+    const items = await device.list(DIR);
+    $('listCount').textContent = items.length;
+    empty.textContent = '这里还是空的';
+    empty.hidden = items.length > 0;
     ul.className = DIR === '/books' ? 'covers' : 'list';
-    if (DIR === '/books') renderCovers(ul, j.items);
-    else renderRows(ul, j.items);
-  } catch (e) {
-    ul.innerHTML = '';
-    empty.style.display = 'block';
-    empty.textContent = '读取失败：' + e;
+    if (DIR === '/books') renderCovers(ul, items);
+    else renderRows(ul, items);
+    status('已连接', 'ok');
+  } catch (error) {
+    empty.textContent = '读取失败，请重试';
+    throw error;
   }
 }
 
-document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => run(async () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
   DIR = t.dataset.dir;
-  $('listEmpty').textContent = '这里还是空的';
-  loadList();
-});
+  await loadList();
+}));
 
 function queueRow(file, dir) {
   const li = document.createElement('li');
@@ -386,124 +682,127 @@ function queueRow(file, dir) {
   retry.className = 'retry'; retry.textContent = '重试'; retry.style.display = 'none';
   li.append(main, pct, retry);
   $('queue').prepend(li);
-  $('qEmpty').style.display = 'none';
   return { li, fill, pct, meta: m, retry, file, dir };
 }
 
-function pollDelay(ms) { return new Promise(r => setTimeout(r, ms)); }
+function failed(row, message) {
+  row.fill.classList.add('bad');
+  row.pct.textContent = '失败';
+  row.pct.className = 'pct failed';
+  row.meta.textContent = message;
+  row.retry.style.display = '';
+}
 
 async function send(row) {
   row.retry.style.display = 'none';
   row.fill.classList.remove('bad');
-  row.pct.textContent = '发送…';
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/upload?name=' + encodeURIComponent(row.file.name) + '&dir=' + encodeURIComponent(row.dir));
-  xhr.upload.onprogress = e => {
-    if (e.lengthComputable) row.pct.textContent = Math.round(100 * e.loaded / e.total) + '%';
-  };
-  xhr.onload = () => {
-    let j = null;
-    try { j = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
-    if (!j || !j.id) {
-      row.fill.classList.add('bad');
-      row.pct.textContent = (j && j.msg) || '失败';
-      row.pct.className = 'pct failed';
-      row.retry.style.display = '';
-      return;
-    }
-    watch(row, j.id);
-  };
-  xhr.onerror = () => {
-    row.fill.classList.add('bad');
-    row.pct.textContent = '服务断了';
-    row.retry.style.display = '';
-  };
-  xhr.send(row.file);
+  row.fill.style.width = '0%';
+  row.pct.className = 'pct';
+  row.pct.textContent = '准备中…';
+  row.meta.textContent = fmtSize(row.file.size);
+  const started = performance.now();
+  await device.upload(row.file, row.dir, sent => {
+    const percent = Math.floor(sent / row.file.size * 100);
+    const elapsed = (performance.now() - started) / 1000;
+    const speed = elapsed > .5 ? ' · ' + fmtSize(sent / elapsed) + '/s' : '';
+    row.fill.style.width = percent + '%';
+    row.pct.textContent = percent === 100 ? '校验中…' : percent + '%';
+    row.meta.textContent = fmtSize(sent) + ' / ' + fmtSize(row.file.size) + speed;
+  });
+  row.fill.style.width = '100%';
+  row.pct.className = 'pct done';
+  row.pct.textContent = '完成';
+  row.meta.textContent = fmtSize(row.file.size) + ' · CRC 通过';
 }
 
-async function watch(row, id) {
-  let last = 0, lastT = performance.now();
-  while (true) {
-    await pollDelay(300);
-    let j;
+async function transfer(rows) {
+  status('传输中', 'ok');
+  for (const [i, row] of rows.entries()) {
     try {
-      j = await (await fetch('/api/progress?id=' + id)).json();
-    } catch (e) {
-      row.pct.textContent = '进度丢了';
-      return;
+      await send(row);
+    } catch (error) {
+      failed(row, error.message);
+      if (error instanceof LinkError) {
+        for (const next of rows.slice(i + 1)) failed(next, '尚未发送，重新连接后可重试。');
+        throw error;
+      }
     }
-    const p = j.size ? j.sent / j.size : 0;
-    row.fill.style.width = (p * 100).toFixed(0) + '%';
-    const now = performance.now();
-    const speed = (j.sent - last) / Math.max(0.001, (now - lastT) / 1000);
-    last = j.sent; lastT = now;
-    if (j.state === 'sending') {
-      row.pct.className = 'pct';
-      row.pct.textContent = Math.round(p * 100) + '%' + (speed > 0 ? ' · ' + fmtSize(speed) + '/s' : '');
-      row.meta.textContent = fmtSize(j.sent) + ' / ' + fmtSize(j.size || row.file.size);
-      continue;
-    }
-    if (j.state === 'done') {
-      row.fill.style.width = '100%';
-      row.pct.className = 'pct done';
-      row.pct.textContent = '完成';
-      row.meta.textContent = fmtSize(row.file.size) + ' · CRC 通过';
-      info(); loadList();
-    } else {
-      row.fill.classList.add('bad');
-      row.pct.className = 'pct failed';
-      row.pct.textContent = j.msg || '失败';
-      row.retry.style.display = '';
-    }
+  }
+  await refresh();
+}
+
+function enqueue(files) {
+  if (!device || busy) {
+    $('notice').textContent = !device ? '请先选择串口，连接墨芯。' : '设备正忙，请稍后再添加文件。';
     return;
   }
-}
-
-let chain = Promise.resolve();
-function enqueue(files) {
+  const rows = [];
   for (const f of files) {
     const ext = extOf(f.name);
     if (!['txt', 'epub', 'efnt'].includes(ext)) continue;
-    const dir = ext === 'efnt' ? '/fonts' : '/books';
-    const row = queueRow(f, dir);
-    row.retry.onclick = () => { send(row); };
-    chain = chain.then(() => send(row));
+    const row = queueRow(f, ext === 'efnt' ? '/fonts' : '/books');
+    row.retry.onclick = () => run(() => transfer([row]));
+    rows.push(row);
   }
   refreshCount();
+  if (rows.length) run(() => transfer(rows));
+  else $('notice').textContent = '请选择 TXT、EPUB 书籍或 EFNT 字库。';
 }
 
 function refreshCount() {
   $('qCount').textContent = $('queue').children.length;
+  $('qEmpty').hidden = $('queue').children.length > 0;
 }
 
 $('pickBook').onchange = e => { enqueue([...e.target.files]); e.target.value = ''; };
 $('pickFont').onchange = e => { enqueue([...e.target.files]); e.target.value = ''; };
 $('clearDone').onclick = () => {
-  [...$('queue').children].forEach(li => {
-    const t = li.querySelector('.pct');
-    if (t && (t.classList.contains('done') || t.classList.contains('failed'))) li.remove();
-  });
+  document.querySelectorAll('#queue .done').forEach(el => el.closest('li').remove());
   refreshCount();
 };
-$('refresh').onclick = () => { info(); loadList(); };
+$('refresh').onclick = () => run(refresh);
 
 const drop = $('drop');
 ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => {
-  e.preventDefault(); drop.classList.add('on');
-}));
-['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => {
   e.preventDefault();
-  if (ev === 'drop' || e.target === document.documentElement) drop.classList.remove('on');
+  if (device && !busy) drop.classList.add('on');
 }));
+document.addEventListener('dragleave', e => {
+  if (!e.relatedTarget) drop.classList.remove('on');
+});
 document.addEventListener('drop', e => {
   e.preventDefault();
   drop.classList.remove('on');
   enqueue([...e.dataTransfer.files]);
 });
 
-info();
-loadList();
-setInterval(info, 15000);
+if (offline) {
+  document.title = '墨芯 · 离线传书';
+  $('tag').textContent = 'USB 直连 · 离线模式';
+  $('footer').textContent = '文件通过 USB 直接写入 TF 卡，无需联网或启动本机服务。';
+  disconnect();
+  controls();
+  if (navigator.serial?.requestPort) {
+    $('connect').onclick = () => run(connect);
+    $('disconnect').onclick = () => run(disconnect);
+    navigator.serial.addEventListener('disconnect', event => {
+      if (device?.port === event.target) {
+        run(async () => {
+          await disconnect();
+          $('notice').textContent = 'USB 已断开。接好数据线后请重新选择串口。';
+        });
+      }
+    });
+    window.addEventListener('pagehide', () => device?.close());
+  } else {
+    status('浏览器不支持串口', 'bad');
+    $('connect').hidden = true;
+    $('connectHint').textContent = '请用电脑上的 Chrome 或 Edge 打开这个 HTML 文件。';
+  }
+} else {
+  run(refresh);
+  setInterval(() => run(async () => displayInfo(await server.info())), 15000);
+}
 </script>
 </body>
 </html>

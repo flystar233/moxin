@@ -81,8 +81,8 @@ void DeskView::draw() {
   const int hb = P(29);
   const int bw = P(18), bh = P(9);
   int numTop = gfx::glyphTop(Font::NumSmall, '0');
-  int xr = W - M - bw - P(2);
-  gfx::battery(xr, hb - numTop / 2 - bh / 2, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
+  int xr = gfx::battery(W - M - bw - P(2), hb - numTop / 2 - bh / 2, bw, bh,
+                        s.bat.ok ? s.bat.soc : 0, s.usb);
   xr -= P(5);
   if (s.bat.ok) {
     snprintf(buf, sizeof(buf), "%d%%", s.bat.soc);

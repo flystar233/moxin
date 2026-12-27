@@ -275,7 +275,7 @@ String fit(const String &s, Font f, int maxW) {
   return out + "…";
 }
 
-void battery(int x, int y, int w, int h, int pct, bool charging) {
+int battery(int x, int y, int w, int h, int pct, bool usb) {
   EpdPanel &g = d();
   int r = max(2, h / 5);
   g.drawRoundRect(x, y, w, h, r, EPD_BLACK);
@@ -286,19 +286,20 @@ void battery(int x, int y, int w, int h, int pct, bool charging) {
   int fill = innerW * constrain(pct, 0, 100) / 100;
   if (pct > 0 && fill < 2) fill = 2;
   if (fill > 0) g.fillRoundRect(x + 2, y + 2, fill, h - 4, max(1, r - 1), EPD_BLACK);
-  if (charging) {  // 闪电：在电池中间画一个带白边的高对比折线
-    int cx = x + w / 2, cy = y + h / 2;
-    int dx1 = max(2, w / 10), dy1 = max(3, h / 2 - 2);
-    for (int ox = -1; ox <= 1; ox++) {
-      g.drawLine(cx + 1 + ox, y + 1, cx - dx1 + ox, cy, EPD_WHITE);
-      g.drawLine(cx - dx1 + ox, cy, cx + dx1 + ox, cy, EPD_WHITE);
-      g.drawLine(cx + dx1 + ox, cy, cx - 1 + ox, y + h - 2, EPD_WHITE);
-    }
-    g.drawLine(cx + 1, y + 1, cx - dx1, cy, EPD_BLACK);
-    g.drawLine(cx - dx1, cy, cx + dx1, cy, EPD_BLACK);
-    g.drawLine(cx + dx1, cy, cx - 1, y + h - 2, EPD_BLACK);
-    (void)dy1;
-  }
+  if (!usb) return x;
+
+  // 闪电放在电池左侧，避免在黑白屏上与电量条连成一片。
+  static const uint8_t bolt12[] PROGMEM = {
+    0x02, 0x06, 0x0e, 0x1c, 0x3c, 0x7f, 0xfe, 0x3c, 0x38, 0x70, 0x60, 0x40,
+  };
+  static const uint8_t bolt8[] PROGMEM = {
+    0x08, 0x18, 0x30, 0x7c, 0xf8, 0x30, 0x60, 0x40,
+  };
+  const bool large = h >= 12;
+  const int bw = large ? 8 : 6, bh = large ? 12 : 8;
+  const int left = x - px(2) - bw;
+  g.drawBitmap(left, y + (h - bh) / 2, large ? bolt12 : bolt8, bw, bh, EPD_BLACK);
+  return left;
 }
 
 void hline(int x, int y, int w) { d().drawFastHLine(x, y, w, EPD_BLACK); }
