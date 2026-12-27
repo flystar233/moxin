@@ -234,8 +234,9 @@ function upRow(container,name){const row=document.createElement('div');row.class
   const pct=document.createElement('span');pct.className='upPct';pct.textContent='0%';
   row.append(n,bar,pct);container.prepend(row);return{row,fill,pct}}
 
-function upload(files,dir,container,after){
+function upload(files,dir,containerId,after){
   const list=[...files];if(!list.length)return;
+  const container=$(containerId);
   let i=0;
   const next=()=>{
     if(i>=list.length){after&&after();return}
@@ -243,11 +244,14 @@ function upload(files,dir,container,after){
     const x=new XMLHttpRequest();x.open('POST','/upload?dir='+encodeURIComponent(dir)+'&size='+f.size);
     const fd=new FormData();fd.append('f',f,f.name);
     x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(100*e.loaded/e.total);ui.fill.style.width=p+'%';ui.pct.textContent=p+'%'}};
+    const finish=(ok,msg)=>{
+      if(ok){ui.fill.style.width='100%';ui.pct.textContent='已保存';setTimeout(()=>ui.row.remove(),5000)}
+      else{ui.pct.textContent='失败';ui.pct.style.color='var(--danger)';ui.row.after(Object.assign(document.createElement('div'),{className:'msg bad',textContent:msg}))}
+      next();
+    };
     x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
-      ui.fill.style.width='100%';ui.pct.textContent=j.ok?'完成':'失败';
-      if(!j.ok){ui.pct.style.color='var(--danger)';ui.pct.style.width='auto'}
-      setTimeout(()=>{ui.row.remove();next()},j.ok?350:1400)};
-    x.onerror=()=>{ui.pct.textContent='断开';ui.pct.style.color='var(--danger)';setTimeout(()=>{ui.row.remove();next()},1200)};
+      finish(x.status===200&&j.ok,j.msg||'设备没有确认保存，请刷新书库后重试。')};
+    x.onerror=()=>finish(false,'连接已断开，请检查 Wi-Fi 后重试。');
     x.send(fd);
   };
   next();
@@ -287,7 +291,7 @@ $('ttsSave').onclick=()=>{
 function bindDrop(el,dir,container,after){
   el.ondragover=e=>{e.preventDefault();el.classList.add('on')};
   el.ondragleave=()=>el.classList.remove('on');
-  el.ondrop=e=>{e.preventDefault();el.classList.remove('on');
+  el.ondrop=e=>{e.preventDefault();e.stopPropagation();el.classList.remove('on');
     const fs=[...e.dataTransfer.files].filter(f=>dir==='/fonts'?/\.efnt$/i.test(f.name):/\.(txt|epub)$/i.test(f.name));
     upload(fs,dir,container,after)};
 }
@@ -299,10 +303,10 @@ document.addEventListener('drop',e=>{
   const fs=[...e.dataTransfer.files];if(!fs.length)return;
   const bin=fs.find(f=>/\.bin$/i.test(f.name));
   if(bin){$('fW').files=e.dataTransfer.files;$('fW').onchange({target:$('fW')});return}
-  const fonts=fs.filter(f=>/\.efnt$/i.test(f.name));
-  const books=fs.filter(f=>/\.(txt|epub)$/i.test(f.name));
-  if(books.length)upload(books,'/books','upBooks',()=>{books();info()});
-  if(fonts.length)upload(fonts,'/fonts','upFonts',()=>{fonts();info()});
+  const fontFiles=fs.filter(f=>/\.efnt$/i.test(f.name));
+  const bookFiles=fs.filter(f=>/\.(txt|epub)$/i.test(f.name));
+  if(bookFiles.length)upload(bookFiles,'/books','upBooks',()=>{books();info()});
+  if(fontFiles.length)upload(fontFiles,'/fonts','upFonts',()=>{fonts();info()});
 });
 $('refresh').onclick=()=>{books();fonts();info()};
 info();books();fonts();tts();

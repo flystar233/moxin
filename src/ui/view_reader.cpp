@@ -173,10 +173,10 @@ static void drawFooter(const ui::ReaderGeometry &g, int ci) {
   }
   const int bw = gfx::px(20), bh = gfx::px(10);
   int by = fb - gfx::ascent(Font::Small) / 2 - bh / 2;
-  gfx::battery(W - g.mx - bw - 2, by, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
+  const int batLeft = gfx::battery(W - g.mx - bw - 2, by, bw, bh, s.bat.ok ? s.bat.soc : 0, s.usb);
   if (s.timeOk) snprintf(buf, sizeof(buf), "%02d:%02d", s.now.hour, s.now.minute);
   else strcpy(buf, "--:--");
-  gfx::textRight(W - g.mx - bw - gfx::px(8), fb, buf, Font::Small);
+  gfx::textRight(batLeft + 2 - gfx::px(8), fb, buf, Font::Small);
 }
 
 void ReaderView::draw() {

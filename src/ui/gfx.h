@@ -43,7 +43,8 @@ String fit(const String &s, Font f, int maxW);  // 太长就截断加"…"
 int textBold(int x, int y, const String &s, Font f = Font::Ui, uint16_t color = EPD_BLACK);
 void textCenterBold(int cx, int y, const String &s, Font f = Font::Ui, uint16_t color = EPD_BLACK);
 
-void battery(int x, int y, int w, int h, int pct, bool charging);
+// (x, y) 是电池外框的左上角，返回包含 USB 闪电标记的图标左边界。
+int battery(int x, int y, int w, int h, int pct, bool usb);
 void hline(int x, int y, int w);
 void dottedHLine(int x, int y, int w, int step = 3, uint16_t color = EPD_BLACK);
 void dottedVLine(int x, int y, int h, int step = 3, uint16_t color = EPD_BLACK);
